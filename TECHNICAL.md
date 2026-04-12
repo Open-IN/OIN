@@ -59,11 +59,13 @@ Students progress through modules by completing real tasks that improve the plat
 ### Value Propositions
 
 - **Real-world experience**: Students contribute to production code from day one
-- **Personalized learning**: AI adapts task difficulty based on student progress
+- **Personalized learning**: AI adapts task difficulty based on student progress, personality assessment, and skill level
 - **Immediate feedback**: Automated testing and AI code review on every PR
 - **Portfolio building**: All work is open-source and visible on GitHub
 - **Scalable education**: One maintainer can oversee hundreds of students
 - **Self-paced**: Students work at their own speed with continuous task generation
+- **Customized curriculum**: Students can upload their own course materials for personalized learning paths
+- **Multi-modal assessment**: AI evaluates students through PRs, UI interactions, and personality profiling
 
 ---
 
@@ -101,7 +103,7 @@ graph TB
 
     subgraph "Infrastructure Layer"
         DB[(PostgreSQL<br/>Main Database)]
-        Vector[(Qdrant<br/>Vector Store)]
+        Vector[(Qdrant<br/>Vector Store<br/>Curriculum + Personality)]
         GitHub[GitHub API<br/>Octokit Client]
         Gemini[Google Gemini<br/>2.5 Flash]
     end
@@ -318,6 +320,11 @@ MCP_PORT=5001
 - Integrated Monaco code editor for in-browser coding exercises
 - AI chat interface for free-form questions and hints
 - Authentication UI (login, register, profile)
+- Personality assessment interface with interactive questionnaires
+- Skill profiling dashboard showing strength areas and improvement opportunities
+- Learning material upload interface (PDF, Markdown, code snippets, video links)
+- UI interaction tracking for behavioral skill assessment
+- Personalized learning preferences configuration
 
 **Communication**:
 - Calls .NET backend API via `fetch` with JWT in `Authorization` header
@@ -333,6 +340,9 @@ MCP_PORT=5001
 - `/tasks` → Assigned GitHub issues
 - `/editor` → In-browser code workspace
 - `/chat` → AI assistant
+- `/profile` → Student profile with personality and skills
+- `/materials` → Upload and manage custom learning materials
+- `/assessment` → Initial personality and skill assessment
 
 ---
 
@@ -347,10 +357,13 @@ MCP_PORT=5001
 | Tool Name | Description | Parameters |
 |-----------|-------------|------------|
 | `get_student_progress` | Retrieve student's current module, level, completed tasks | `student_id: string` |
+| `get_student_personality` | Retrieve student's personality profile and learning preferences | `student_id: string` |
+| `get_student_skills` | Retrieve student's skill assessment and proficiency levels | `student_id: string` |
 | `list_students_by_module` | Get all students in a specific module | `module_name: string` |
 | `create_github_issue` | Create and assign a learning task issue | `title: string, body: string, assignee: string, labels: string[], milestone: string` |
 | `add_github_comment` | Post a comment on an issue or PR | `issue_number: int, comment: string` |
 | `get_curriculum_context` | Query vector store for module content | `module_name: string, student_level: string` |
+| `get_student_materials` | Query vector store for student's uploaded learning materials | `student_id: string, topic: string` |
 | `get_pr_diff` | Retrieve PR file changes for code review | `pr_number: int` |
 
 **Workflow**:
@@ -411,13 +424,17 @@ MCP_PORT=5001
 - Task templates by difficulty level (embedded)
 - Concept explanations and code examples (embedded)
 - Learning objectives and acceptance criteria patterns (embedded)
+- Student personality profiles (vectorized)
+- Student skill assessments (vectorized)
+- Custom student-uploaded course materials (embedded)
 
 **Query Flow**:
-1. Student's current module and level retrieved from DB
-2. Vector search executed with query: `"Generate task for {module} at {level}"`
-3. Top 5 most relevant chunks retrieved
-4. Chunks injected into Gemini prompt as RAG context
-5. Gemini generates task aligned with curriculum content
+1. Student's current module, level, personality, and skills retrieved from DB
+2. Student's uploaded materials retrieved from vector store (if any)
+3. Vector search executed with query: `"Generate task for {module} at {level} for {personality_type} learner"`
+4. Top 5 most relevant chunks retrieved (from curriculum + student materials)
+5. Chunks injected into Gemini prompt as RAG context with personality profile
+6. Gemini generates personalized task aligned with curriculum, student preferences, and learning style
 
 **Embedding Model**: `text-embedding-004` (Google) or `all-MiniLM-L6-v2` (open-source)
 
@@ -433,6 +450,9 @@ MCP_PORT=5001
 - `email` (string, unique)
 - `current_module_id` (FK)
 - `level` (enum: beginner, intermediate, advanced)
+- `personality_vector_id` (string, references Qdrant)
+- `skill_vector_id` (string, references Qdrant)
+- `learning_preferences` (JSONB: pace, style, preferred topics)
 - `created_at`, `updated_at`
 
 **Modules Table**:
@@ -462,10 +482,27 @@ MCP_PORT=5001
 **AuditLogs Table**:
 - `id` (UUID, PK)
 - `trace_id` (string)
-- `action` (string: "task_generated", "pr_reviewed", "github_operation")
+- `action` (string: "task_generated", "pr_reviewed", "github_operation", "personality_assessed", "material_uploaded")
 - `actor` (string: "gemini", "maintainer", "student", "mcp_server")
 - `payload` (JSONB)
 - `created_at`
+
+**StudentMaterials Table**:
+- `id` (UUID, PK)
+- `student_id` (FK)
+- `title` (string)
+- `content` (text)
+- `content_type` (enum: pdf, markdown, video_link, code_snippet)
+- `vector_id` (string, references Qdrant)
+- `uploaded_at`, `updated_at`
+
+**PersonalityAssessments Table**:
+- `id` (UUID, PK)
+- `student_id` (FK)
+- `assessment_type` (enum: initial_survey, behavioral_analysis, ui_interaction)
+- `raw_data` (JSONB)
+- `personality_traits` (JSONB: learning_style, pace_preference, collaboration_preference)
+- `assessed_at`
 
 ---
 
@@ -562,19 +599,31 @@ graph TB
 6. **As a student**, I want to ask free-form questions to the AI chat so I can get unstuck without opening an issue.
    - **Acceptance**: Chat responds in <5s, provides code examples, links to relevant docs
 
+7. **As a student**, I want to upload my own learning materials so the AI can create tasks based on my preferred resources.
+   - **Acceptance**: File upload successful, material vectorized within 5 minutes, AI incorporates in next task
+
+8. **As a student**, I want the AI to understand my learning style and personality so tasks match how I learn best.
+   - **Acceptance**: Initial personality assessment completed, traits captured, task difficulty and style adapt accordingly
+
+9. **As a student**, I want my progress tracked through both code contributions and UI interactions so the AI has a complete picture of my skills.
+   - **Acceptance**: UI interactions logged, skill assessments updated after each session, reflected in next task
+
 #### Maintainer Stories
 
-7. **As a maintainer**, I want to trigger bulk task generation for all students in a module so I can run cohort-style learning sessions.
-   - **Acceptance**: Single API call generates tasks for all students in specified module
+10. **As a maintainer**, I want to trigger bulk task generation for all students in a module so I can run cohort-style learning sessions.
+    - **Acceptance**: Single API call generates tasks for all students in specified module
 
-8. **As a maintainer**, I want all PRs to require passing CI and one approval so code quality is enforced automatically.
-   - **Acceptance**: Branch protection blocks merge if CI fails or no approval exists
+11. **As a maintainer**, I want all PRs to require passing CI and one approval so code quality is enforced automatically.
+    - **Acceptance**: Branch protection blocks merge if CI fails or no approval exists
 
-9. **As a maintainer**, I want all AI actions logged with audit trails so I can review what the AI did and why.
-   - **Acceptance**: Every Gemini tool call logged with trace ID, timestamp, input/output
+12. **As a maintainer**, I want all AI actions logged with audit trails so I can review what the AI did and why.
+    - **Acceptance**: Every Gemini tool call logged with trace ID, timestamp, input/output
 
-10. **As a maintainer**, I want to manually assign tasks to students so I can provide custom learning paths.
+13. **As a maintainer**, I want to manually assign tasks to students so I can provide custom learning paths.
     - **Acceptance**: Web UI allows creating custom issue with student assignee
+
+14. **As a maintainer**, I want to view student personality profiles and skill assessments to understand how to support them better.
+    - **Acceptance**: Dashboard shows personality traits, skill levels, learning preferences for each student
 
 ---
 
@@ -597,11 +646,11 @@ sequenceDiagram
     M->>API: POST /api/tasks/generate<br/>{student_id}
     activate API
 
-    API->>DB: SELECT student, module, level
-    DB-->>API: Student profile
+    API->>DB: SELECT student, module, level, personality, skills
+    DB-->>API: Student profile with personality & skills
 
-    API->>VS: Vector search:<br/>"Generate task for {module} {level}"
-    VS-->>API: Top 5 curriculum chunks
+    API->>VS: Vector search:<br/>"Generate task for {module} {level}<br/>personality: {traits}<br/>student materials included"
+    VS-->>API: Top 5 curriculum chunks<br/>+ student materials (if any)
 
     API->>Gemini: POST /v1/generateContent<br/>Prompt: student context + chunks<br/>Tools: [get_student_progress, create_github_issue, ...]
     activate Gemini
@@ -1083,9 +1132,16 @@ Brief description of what this PR does.
 |--------|----------|-------------|---------------|
 | GET | `/api/students/me` | Get current student profile | Yes |
 | GET | `/api/students/me/progress` | Get progress summary | Yes |
+| GET | `/api/students/me/personality` | Get personality profile and learning preferences | Yes |
+| GET | `/api/students/me/skills` | Get skill assessment and proficiency levels | Yes |
 | GET | `/api/students/me/tasks` | List assigned tasks | Yes |
 | GET | `/api/students/me/tasks/{id}` | Get task details | Yes |
 | POST | `/api/students/me/tasks/{id}/start` | Mark task as in progress | Yes |
+| POST | `/api/students/me/materials/upload` | Upload custom learning material | Yes |
+| GET | `/api/students/me/materials` | List uploaded materials | Yes |
+| DELETE | `/api/students/me/materials/{id}` | Delete uploaded material | Yes |
+| POST | `/api/students/me/personality/assess` | Submit personality assessment | Yes |
+| POST | `/api/students/me/ui-interactions` | Log UI interaction for skill tracking | Yes |
 
 ### Task Generation Endpoints (.NET Backend)
 
