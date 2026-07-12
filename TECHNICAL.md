@@ -1,7 +1,7 @@
-# 📚 Technical Documentation - AI-Powered Learning Platform
+# 📚 Technical Documentation - AI App Generation Platform
 
-> **Learn by Building the Platform Itself**
-> An open-source educational system where students learn software engineering by contributing to a real production codebase, guided by AI-generated tasks delivered as GitHub issues.
+> **Learn by Building · Build to Ship**
+> A dual-purpose platform that serves learners building sandbox apps as part of guided exercises, and core builders creating real applications they want to ship — both on shared infrastructure, differentiated by an `app_type` flag rather than separate systems.
 
 ---
 
@@ -9,6 +9,7 @@
 
 - [Project Overview](#-project-overview)
 - [Vision & Core Concept](#-vision--core-concept)
+- [App Types & Lifecycle](#-app-types--lifecycle)
 - [System Architecture](#-system-architecture)
 - [Service Breakdown](#-service-breakdown)
 - [User Stories & Use Cases](#-user-stories--use-cases)
@@ -27,27 +28,22 @@
 
 ## 🎯 Project Overview
 
-This platform combines education with real-world software engineering by creating a **recursive learning environment**: students learn to build software by building the very platform that teaches them.
+This platform combines two complementary modes under one roof:
 
-**Key Innovation**: AI-driven autonomous learning loop where:
-- The AI (Google Gemini) acts as the teacher
-- GitHub acts as the classroom
-- GitHub Issues are the assignments
-- Pull Requests are the assessments
-- The production codebase is the curriculum
+**Edtech mode** — a recursive learning environment where students learn software engineering by contributing to a real production codebase, guided by AI-generated tasks delivered as GitHub issues. The AI acts as the teacher, GitHub is the classroom, Issues are assignments, and PRs are assessments.
 
-Students progress through modules by completing real tasks that improve the platform itself. When a student closes an issue via a merged PR, the AI automatically generates the next appropriately-scoped task, creating a fully autonomous learning experience with human maintainer oversight.
+**Builder mode** — a Lovable-style app generation experience where users describe what they want to build and the AI generates, runs, and iterates on a real application — deployed to a live subdomain within seconds, with ongoing editing across multiple sessions.
+
+Both modes run on the **same shared infrastructure**: same Docker Swarm cluster, same PostgreSQL database, same Deep Agents sidecar. What differs is the `app_type` flag on each app record, which controls lifecycle policy (TTL vs. scale-to-zero), guardrail strictness, and quota limits — not the underlying machinery.
 
 ---
 
 ## 🚀 Vision & Core Concept
 
-### The Learning Model
+### The Learning Model (edtech mode)
 
 > **Students learn by doing on a real codebase.**
 > **The AI is the teacher. GitHub is the classroom. PRs are the assessments.**
-
-### How It Works
 
 1. **Student registers** → receives first AI-generated GitHub issue
 2. **Student creates branch** → implements solution → opens PR
@@ -55,6 +51,17 @@ Students progress through modules by completing real tasks that improve the plat
 4. **Maintainer approves** → PR merges → issue closes
 5. **GitHub webhook fires** → AI generates next task → new issue assigned
 6. **Loop continues** → student progresses through modules autonomously
+
+### The Builder Model (project mode)
+
+> **Users describe what they want. The AI builds and deploys it.**
+> **Iterate in the same session or come back tomorrow — the app is still there.**
+
+1. **User submits a prompt** describing an app they want built
+2. **Deep Agents sidecar** generates the code in a jailed workspace
+3. **Agent builds and deploys** the app as a Swarm service on a live subdomain
+4. **User iterates** across multiple sessions — the workspace persists, the app scales to zero on idle and wakes on next request
+5. **No silent deletion** — project apps are never removed unless the user explicitly deletes them
 
 ### Value Propositions
 
@@ -64,8 +71,37 @@ Students progress through modules by completing real tasks that improve the plat
 - **Portfolio building**: All work is open-source and visible on GitHub
 - **Scalable education**: One maintainer can oversee hundreds of students
 - **Self-paced**: Students work at their own speed with continuous task generation
-- **Customized curriculum**: Students can upload their own course materials for personalized learning paths
-- **Multi-modal assessment**: AI evaluates students through PRs, UI interactions, and personality profiling
+- **App generation for builders**: Describe an app, get a live running deployment in seconds
+- **Persistent projects**: Builder apps scale to zero on idle but wake instantly on demand
+- **Model-agnostic AI**: Deep Agents harness works with any LangChain-compatible model — swap providers via config
+
+---
+
+## 🎓🚀 App Types & Lifecycle
+
+Two usage patterns, one platform:
+
+| | `sandbox` (edtech) | `project` (builder) |
+|---|---|---|
+| **Lifecycle** | Short-lived, tied to a lesson/exercise | Long-lived, iterated on over many sessions |
+| **Editing** | Usually one-shot generation | Ongoing edits to the same codebase/workspace |
+| **Idle behavior** | TTL expiry → hard teardown, reclaim resources aggressively | Scale-to-zero on idle, wake on next request — never silently deleted |
+| **Guardrails** | Stricter `interrupt_on`, tighter quotas — learner-generated code | Looser once a user has an established project |
+| **Sharing** | Rarely needs a durable public URL | Durable subdomain by default |
+
+**What "shared infra, not separate systems" means:** the `app_type` column lives on the same build/app record, the same Postgres checkpointer stores Deep Agents state for both, and the same Swarm cluster runs both kinds of containers. The only things that branch on the flag are policy — TTL/cleanup behavior, quota limits, and `interrupt_on` strictness — not infrastructure. This keeps ops simple (one thing to monitor, one thing to scale) while letting the two experiences feel different to the end user.
+
+**Data model additions** (on the existing `apps` table):
+
+```sql
+ALTER TABLE apps ADD COLUMN app_type VARCHAR(16) NOT NULL DEFAULT 'sandbox'; -- 'sandbox' | 'project'
+ALTER TABLE apps ADD COLUMN last_active_at TIMESTAMPTZ;
+ALTER TABLE apps ADD COLUMN expires_at TIMESTAMPTZ; -- set for sandbox, null for project
+```
+
+A cleanup worker sweeps `apps` on a schedule:
+- `app_type = 'sandbox' AND expires_at < now()` → `docker_stop_tool` + remove the Swarm service and workspace
+- `app_type = 'project' AND last_active_at < now() - interval '30 minutes'` → scale the Swarm service to 0 replicas (not delete); a request against its subdomain triggers scaling back to 1 and a short cold-start wait
 
 ---
 
@@ -81,8 +117,8 @@ graph TB
     end
 
     subgraph "Authentication Layer"
-        Auth[Java Auth Service<br/>Spring Boot + JWT]
-        AuthDB[(PostgreSQL<br/>Users & Sessions)]
+        Auth[Keycloak<br/>OIDC Provider]
+        AuthDB[(PostgreSQL<br/>Keycloak DB)]
     end
 
     subgraph "Core Backend Layer"
@@ -94,18 +130,29 @@ graph TB
         MCPTools[Tool Endpoints<br/>GitHub Operations]
     end
 
+    subgraph "App Generation Layer"
+        Sidecar[Deep Agents Sidecar<br/>Python + LangGraph]
+        Tools[docker_build / docker_run<br/>docker_stop / quota_tools]
+    end
+
     subgraph "Application Layer"
         StudentSvc[Student Service]
         TaskSvc[Task Service]
         ProgressSvc[Progress Service]
         WebhookSvc[Webhook Service]
+        AppSvc[App Generation Service]
     end
 
     subgraph "Infrastructure Layer"
-        DB[(PostgreSQL<br/>Main Database)]
+        DB[(PostgreSQL<br/>Main + Checkpoint State)]
         Vector[(Qdrant<br/>Vector Store<br/>Curriculum + Personality)]
         GitHub[GitHub API<br/>Octokit Client]
-        Gemini[Google Gemini<br/>2.5 Flash]
+        Gemini[Google Gemini<br/>2.5 Flash<br/>Task Generation]
+    end
+
+    subgraph "Compute Layer"
+        Swarm[Docker Swarm<br/>Single node today<br/>N nodes when needed]
+        AppContainers[Generated App Containers<br/>resource-capped, placement-constrained]
     end
 
     subgraph "GitHub Platform"
@@ -116,20 +163,27 @@ graph TB
 
     UI -->|HTTP + JWT| API
     Monaco -->|HTTP + JWT| API
-    UI -->|Login/Register| Auth
-    Auth -->|Store| AuthDB
+    UI -->|OIDC Login| Auth
+    Auth -->|Store users/sessions| AuthDB
     Auth -->|Issue JWT| UI
 
-    API -->|Validate JWT| Auth
+    API -->|Validate JWT via JWKS| Auth
     API -->|Route to| StudentSvc
     API -->|Route to| TaskSvc
     API -->|Route to| ProgressSvc
     API -->|Receive Events| WebhookSvc
+    API -->|Generate app| AppSvc
+
+    AppSvc -->|HTTP| Sidecar
+    Sidecar -->|Tool loop| Tools
+    Tools -->|Swarm API TCP| Swarm
+    Swarm -->|Schedule| AppContainers
 
     StudentSvc -->|Read/Write| DB
     TaskSvc -->|Call MCP| MCP
     ProgressSvc -->|Read/Write| DB
     WebhookSvc -->|Trigger| TaskSvc
+    Sidecar -->|Checkpoint state| DB
 
     MCP -->|Expose Tools| MCPTools
     MCPTools -->|Create Issues| GitHub
@@ -139,7 +193,7 @@ graph TB
     MCP -->|RAG Context| Vector
 
     Gemini -->|Tool Calling Protocol| MCP
-    API -->|Orchestrate| Gemini
+    API -->|Orchestrate task gen| Gemini
 
     Repo -->|Trigger| Actions
     Repo -->|Fire Events| Webhooks
@@ -147,48 +201,146 @@ graph TB
     Actions -->|Call API| API
 
     style Gemini fill:#4285f4,color:#fff
-    style Auth fill:#22863a,color:#fff
+    style Auth fill:#00688B,color:#fff
     style API fill:#512bd4,color:#fff
     style MCP fill:#ff6b6b,color:#fff
     style UI fill:#000,color:#fff
+    style Sidecar fill:#e67e22,color:#fff
+    style Swarm fill:#2c3e50,color:#fff
 ```
+
+### Deployment Topology
+
+**Today — single VPS (manager + build-worker on one box):**
+
+```
+                       [ Internet Traffic ]
+                                │
+                                ▼
+                       ┌──────────────────┐
+                       │  Traefik Proxy   │  ← auto-discovers Swarm services
+                       │  + Let's Encrypt │    via Docker labels; no config reload
+                       └────────┬─────────┘
+                                │
+                    ┌───────────┴────────────┐
+                    ▼                         ▼
+          ┌──────────────────┐      ┌──────────────────────┐
+          │   .NET Web API   │─────▶│  Deep Agents Sidecar  │
+          │                  │ HTTP │  (Python, LangGraph)  │
+          └──────────────────┘      └──────────┬────────────┘
+                                                │ Swarm API (local, TCP)
+                                                ▼
+                              ┌──────────────────────────────────┐
+                              │   Single VPS — Swarm of one       │
+                              │   role: manager + build-worker    │
+                              │   generated app containers run    │
+                              │   here, scheduled by the Swarm    │
+                              │   scheduler, resource-capped      │
+                              └──────────────────────────────────┘
+```
+
+**Later — scale-out (unchanged stack, additional nodes joined):**
+
+```
+                       [ Internet Traffic ]
+                                │
+                                ▼
+                       ┌──────────────────┐
+                       │  Traefik Proxy   │  (Traffic Node — Manager)
+                       │  + Let's Encrypt │
+                       └────────┬─────────┘
+                                │
+                    ┌───────────┴────────────┐
+                    ▼                         ▼
+          ┌──────────────────┐      ┌──────────────────────┐
+          │   .NET Web API   │─────▶│  Deep Agents Sidecar  │
+          │  (Traffic Node)  │ HTTP │  (Python, LangGraph)  │
+          └──────────────────┘      └──────────┬────────────┘
+                                                │ Swarm API (TCP/TLS)
+                                                ▼
+                              ┌──────────────────────────────────┐
+                              │        Docker Swarm Cluster       │
+                              │  ┌───────────┐   ┌───────────┐   │
+                              │  │ Build Node │   │ Build Node │   │
+                              │  │     1      │   │     2      │  │
+                              │  └───────────┘   └───────────┘   │
+                              │   generated app containers run    │
+                              │   here, scheduled automatically   │
+                              └──────────────────────────────────┘
+```
+
+Scaling is a `docker swarm join` on a new box plus a node label — no code or config changes.
 
 ### Architecture Principles
 
-- **Separation of Concerns**: Authentication, business logic, AI operations, and GitHub integrations are fully decoupled
+- **Dual-purpose on shared infra**: `app_type` flag controls policy, not infrastructure — one Swarm, one Postgres, one sidecar
+- **Separation of Concerns**: Authentication, business logic, AI operations, GitHub integrations, and app generation are decoupled
 - **Clean Architecture**: .NET backend follows strict layering (Api → Application → Domain → Infrastructure)
 - **MCP as Separate Service**: GitHub operations isolated in dedicated MCP server for security and scalability
-- **Zero Secrets in AI**: Gemini never receives credentials; all tool execution happens in trusted MCP server
-- **Stateless Communication**: JWT tokens for auth, no session state in backend
-- **Event-Driven Task Generation**: GitHub webhooks trigger autonomous task assignment
+- **Deep Agents for app generation**: In-process Python tool loop with full programmatic control — no subprocess spawning
+- **Zero Secrets in AI**: Neither Gemini nor Deep Agents receive credentials; tool execution happens in trusted services
+- **Keycloak for identity**: Standard OIDC — no custom auth code, no custom JWT issuance; .NET backend validates tokens via the Keycloak JWKS endpoint
+- **Traefik for routing**: Service discovery via Docker labels — new generated apps are routed automatically without config reloads; wildcard TLS via Let's Encrypt built in
+- **Postgres as single checkpointer**: Deep Agents state lives in Postgres so any sidecar instance can resume any in-flight build
 
 ---
 
 ## 🔧 Service Breakdown
 
-### 1. Java Auth Service
+### 1. Keycloak (Identity Provider)
 
-**Technology**: Spring Boot 3.x, Java 21, Spring Security
+**Technology**: Keycloak 24.x (runs as a Docker container — no custom auth code)
+
+**Purpose**: Standard OpenID Connect (OIDC) identity provider. Handles all user registration, login, token issuance, refresh, and session management. The platform writes zero authentication code — Keycloak is configured, not built.
 
 **Responsibilities**:
-- User registration and account management
-- Login authentication with password hashing (bcrypt)
-- JWT token issuance and refresh
-- Session management (optional refresh tokens)
-- User profile CRUD operations
+- User registration and account management (via Keycloak's built-in registration flow or Admin REST API)
+- Login via standard OIDC Authorization Code flow
+- JWT access token and refresh token issuance (RS256 signed)
+- Token refresh and revocation
+- User roles: `student`, `maintainer` — assigned in Keycloak and included as claims in the JWT
+- User attributes: `github_username` stored as a custom Keycloak user attribute, surfaced in token claims via a protocol mapper
 
-**Communication**:
-- Exposes REST API for registration/login
-- Issues JWT tokens with claims: `sub` (user ID), `email`, `role`, `exp`
-- .NET backend validates tokens via JWT middleware (never calls auth service during request)
+**How .NET backend validates tokens**:
+- ASP.NET Core JWT middleware pointed at Keycloak's OIDC discovery endpoint
+- Validates signature via JWKS, checks `iss`, `aud`, `exp` — no calls to Keycloak during requests
+- No shared secret needed; Keycloak's public key is fetched once at startup and cached
 
-**Data Store**: PostgreSQL (users, credentials, refresh tokens)
+```csharp
+// Program.cs — Keycloak OIDC validation
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = builder.Configuration["KEYCLOAK_AUTHORITY"];
+        // e.g. https://auth.yourdomain.com/realms/ai-learning-platform
+        options.Audience = "dotnet-backend";
+        options.TokenValidationParameters.ValidateIssuerSigningKey = true;
+    });
+```
 
-**Endpoints**:
-- `POST /api/auth/register` → Create account
-- `POST /api/auth/login` → Issue JWT
-- `POST /api/auth/refresh` → Renew token
-- `GET /api/auth/profile` → Get user info
+**How the frontend authenticates**:
+- Next.js uses `next-auth` with the Keycloak OIDC provider
+- Authorization Code + PKCE flow; tokens stored server-side in an encrypted session cookie
+- Access token forwarded as `Authorization: Bearer` to the .NET backend
+
+**Standard OIDC endpoints** (provided by Keycloak, not custom-built):
+
+| Flow | Endpoint |
+|------|----------|
+| Authorization | `GET /realms/{realm}/protocol/openid-connect/auth` |
+| Token exchange | `POST /realms/{realm}/protocol/openid-connect/token` |
+| Token refresh | `POST /realms/{realm}/protocol/openid-connect/token` (`grant_type=refresh_token`) |
+| User info | `GET /realms/{realm}/protocol/openid-connect/userinfo` |
+| JWKS (public keys) | `GET /realms/{realm}/protocol/openid-connect/certs` |
+| OIDC discovery | `GET /realms/{realm}/.well-known/openid-configuration` |
+
+**Realm configuration**:
+- Realm: `ai-learning-platform`
+- Clients: `nextjs-frontend` (public, PKCE), `dotnet-backend` (bearer-only)
+- Roles: `student`, `maintainer`
+- User attributes: `github_username` → mapped to JWT claim via protocol mapper
+
+**Data Store**: Dedicated PostgreSQL database (`keycloak` DB) — managed entirely by Keycloak
 
 ---
 
@@ -200,43 +352,40 @@ graph TB
 
 **Api Layer**:
 - Controllers (HTTP handling only)
-- Middleware (JWT validation, exception handling, logging)
+- Middleware (JWT validation via Keycloak JWKS, exception handling, logging)
 - Dependency injection registration
 
 **Application Layer**:
-- Service interfaces: `IStudentProgressService`, `ITaskGenerationService`, `IGitHubWebhookService`
+- Service interfaces: `IStudentProgressService`, `ITaskGenerationService`, `IGitHubWebhookService`, `IAppGenerationService`
 - Command/Query handlers (optional CQRS)
 - Business logic orchestration
 - Zero infrastructure references
 
 **Domain Layer**:
-- Entities: `Student`, `Module`, `Task`, `ProgressRecord`
-- Value objects: `GitHubUsername`, `ModuleLevel`, `TaskDifficulty`
-- Domain events: `TaskCompleted`, `ModuleAdvanced`
+- Entities: `Student`, `Module`, `Task`, `ProgressRecord`, `App`
+- Value objects: `GitHubUsername`, `ModuleLevel`, `TaskDifficulty`, `AppType`
+- Domain events: `TaskCompleted`, `ModuleAdvanced`, `AppDeployed`, `AppScaledToZero`
 - Business rules and invariants
 
 **Infrastructure Layer**:
 - EF Core DbContext and repositories
-- Gemini client (`IGeminiClient` implementation)
+- Gemini client (`IGeminiClient` implementation) — used for educational task generation
+- Deep Agents sidecar client (`IDeepAgentsClient` implementation) — used for app generation
 - Qdrant vector store client (`IVectorStoreService`)
 - External service integrations
 
 **Responsibilities**:
-- Orchestrate all AI interactions with Gemini
+- Orchestrate AI interactions with Gemini for edtech task generation
+- Delegate app generation requests to Deep Agents sidecar
 - Manage student progress, module tracking, task history
+- Manage app records (`app_type`, `last_active_at`, `expires_at`)
 - Receive and process GitHub webhook events
 - Retrieve RAG context from vector store
 - Enforce SOLID principles across all layers
 - **Delegate GitHub operations to MCP server**
+- **Delegate app builds and deployments to Deep Agents sidecar**
 
-**Communication**:
-- Accepts HTTP requests with JWT bearer tokens
-- Validates tokens via ASP.NET Core JWT middleware
-- Calls MCP server for GitHub operations
-- Calls Gemini API with tool calling protocol
-- Queries vector store for curriculum context
-
-**Data Store**: PostgreSQL (students, modules, progress, tasks, audit logs)
+**Data Store**: PostgreSQL (students, modules, progress, tasks, apps, audit logs)
 
 ---
 
@@ -244,37 +393,15 @@ graph TB
 
 **Technology**: ASP.NET Core 8, C# 12, Octokit.NET
 
-**Purpose**: Separate service implementing Model Context Protocol (MCP) for GitHub operations
-
-**Architecture**:
+**Purpose**: Separate service implementing Model Context Protocol (MCP) for GitHub operations. Used by the edtech flow — Gemini requests tool calls, .NET backend forwards them here.
 
 **Controllers**:
 - `McpToolsController`: Exposes MCP-compatible tool endpoints
-- Health check and metrics endpoints
+- Health check endpoints
 
 **Services**:
 - `GitHubService`: Wraps Octokit.NET for GitHub API operations
 - `ToolExecutionService`: Validates and executes tool calls from Gemini
-
-**GitHub Operations via Octokit.NET**:
-- Create issues with labels, assignees, milestones
-- Post comments on issues and PRs
-- Retrieve PR diffs and file contents
-- Manage labels and milestones
-- Search issues and PRs
-
-**Responsibilities**:
-- Expose MCP-compatible tool endpoints for Gemini
-- Execute all GitHub API operations using GitHub App token
-- Validate tool call requests from .NET backend
-- Log all GitHub operations for audit trail
-- Handle GitHub API rate limiting and retries
-
-**Security**:
-- **Internal service only**: Not publicly routable (behind firewall/VPN)
-- GitHub App token stored in environment variables
-- All requests require service-to-service authentication token
-- Validates that tool calls originate from trusted .NET backend
 
 **Available Tools**:
 
@@ -286,32 +413,216 @@ graph TB
 | `update_issue_labels` | `POST /mcp/tools/update-labels` | Add/remove labels | `PATCH /repos/{owner}/{repo}/issues/{number}` |
 | `close_issue` | `POST /mcp/tools/close-issue` | Close issue | `PATCH /repos/{owner}/{repo}/issues/{number}` |
 
-**Communication Flow**:
-1. Gemini (via .NET backend) requests tool execution
-2. .NET backend forwards request to MCP server with service token
-3. MCP server validates request authenticity
-4. MCP server executes GitHub operation via Octokit.NET
-5. MCP server returns result to .NET backend
-6. .NET backend forwards result to Gemini
+**Security**:
+- **Internal service only**: Not publicly routable
+- GitHub App token stored in environment variables
+- Service-to-service authentication token in `X-Service-Token` header
+- All requests validated as originating from trusted .NET backend
 
 **Data Store**: None (stateless service, uses GitHub as source of truth)
 
-**Environment Variables**:
-```bash
-GITHUB_APP_ID=123456
-GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\n...
-GITHUB_APP_INSTALLATION_ID=78901234
-GITHUB_REPO_OWNER=your-org
-GITHUB_REPO_NAME=ai-learning-platform
-SERVICE_AUTH_TOKEN=shared-secret-with-dotnet-backend
-MCP_PORT=5001
+---
+
+### 4. Deep Agents Sidecar (App Generation Service)
+
+**Technology**: Python, FastAPI, LangGraph, docker-py
+
+**Purpose**: In-process code-generation and deployment harness. Owns the tool loop for building and running generated apps — no subprocess spawning, full programmatic control, model-agnostic.
+
+**Why Deep Agents over a CLI agent**:
+- No fresh OS process per build; the tool loop runs in-process
+- Full programmatic control: quota checks and DB writes can be injected as tools in the same loop
+- Model-agnostic: swap `model="anthropic:claude-sonnet-4-6"` for any LangChain-compatible chat model with no code changes to the tool layer
+
+**Architecture**:
+
 ```
+sidecar/
+├── main.py          # FastAPI entrypoint — exposes /generate and /health
+├── agent.py         # Deep Agents graph + custom tools
+├── tools/
+│   ├── docker_tools.py   # docker_build / docker_run / docker_stop
+│   └── quota_tools.py    # check_user_quota, record_build
+└── requirements.txt
+```
+
+**Agent construction** (policy branches on `app_type`, not toolset):
+
+```python
+from deepagents import create_deep_agent
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from tools.docker_tools import docker_build_tool, docker_run_tool, docker_stop_tool
+from tools.quota_tools import check_user_quota, record_build
+
+def build_agent(app_type: str):
+    return create_deep_agent(
+        model="anthropic:claude-sonnet-4-6",  # swappable via env var
+        tools=[docker_build_tool, docker_run_tool, docker_stop_tool, check_user_quota, record_build],
+        system_prompt=(
+            "You generate small web apps per user request, write them to your "
+            "workspace, verify they run and listen on port 3000, then hand off "
+            "to the docker_build and docker_run tools. Never exceed the "
+            "workspace path you're given."
+        ),
+        # sandbox: pause before every shell execution (learner code, no established trust)
+        # project: pause only before edits to an already-deployed, previously-approved app
+        interrupt_on={"execute": True} if app_type == "sandbox" else {"execute": False, "edit_file": True},
+    )
+```
+
+**Docker tools** — deploy as Swarm services with Traefik labels so routing is registered automatically:
+
+```python
+import docker
+
+client = docker.DockerClient(base_url="tcp://<MANAGER_IP>:2377", tls=True)
+
+def docker_run_tool(app_name: str, domain: str, replicas: int = 1) -> str:
+    """Deploy or wake the generated app as a Swarm service.
+    Traefik labels register the subdomain route automatically — no config reload needed.
+    replicas=0 scales project apps to zero on idle; replicas=1 wakes them."""
+    client.services.create(
+        image=f"custom_{app_name}",
+        name=app_name,
+        networks=["ai_platform_network"],
+        constraints=["node.labels.role==build-worker"],
+        resources={"Limits": {"NanoCPUs": 500_000_000, "MemoryBytes": 256 * 1024 * 1024}},
+        mode=docker.types.ServiceMode("replicated", replicas=replicas),
+        labels={
+            "traefik.enable": "true",
+            f"traefik.http.routers.{app_name}.rule": f"Host(`{app_name}.{domain}`)",
+            f"traefik.http.routers.{app_name}.tls": "true",
+            f"traefik.http.routers.{app_name}.tls.certresolver": "letsencrypt",
+            f"traefik.http.services.{app_name}.loadbalancer.server.port": "3000",
+        },
+    )
+    return f"{app_name} is live at https://{app_name}.{domain}" if replicas > 0 else f"{app_name} scaled to zero"
+```
+
+**State** — Postgres checkpointer (required for concurrency and resumability):
+
+```python
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+async with AsyncPostgresSaver.from_conn_string(POSTGRES_URL) as checkpointer:
+    agent_with_state = agent.with_config(checkpointer=checkpointer)
+```
+
+Multiple sidecar instances can serve requests concurrently because state lives in Postgres, not in-process memory.
+
+**Workspace jailing**: The filesystem backend is scoped per app (`/app/workspace/user-generated/{appName}`). `read_file`, `write_file`, and `grep` cannot traverse outside it.
+
+**Concurrency cap**: A semaphore/queue in front of the sidecar limits concurrent builds. Build queue depth and host resource usage are the signals that indicate it's time to join a second Swarm node.
+
+**Endpoints**:
+- `POST /generate` → Start or resume a build (`{app_name, prompt, app_type, user_id}`)
+- `GET /status/{app_name}` → Check build/run status
+- `POST /scale/{app_name}` → Scale replicas (wake or idle project apps)
+- `GET /health` → Health check
 
 ---
 
-### 4. Next.js Frontend
+### 5. Traefik (Reverse Proxy & TLS)
+
+**Technology**: Traefik v3 (runs as a Swarm service on the manager node)
+
+**Purpose**: Replaces Nginx. Routes external traffic to the .NET API and to user-generated app subdomains. The key advantage over Nginx for this platform: Traefik auto-discovers Swarm services via Docker labels — when Deep Agents deploys a new app, Traefik starts routing to it immediately with no config reload and no wildcard-resolver tricks.
+
+**Why Traefik over Nginx here**:
+- Deep Agents sets Traefik labels on each Swarm service at deploy time; routing is live within seconds
+- Built-in Let's Encrypt support including wildcard certs via DNS challenge — no separate Certbot setup
+- No `resolver 127.0.0.11` fragility; Traefik reads service state directly from the Swarm API
+- Scale-to-zero is visible to Traefik: when a service has 0 replicas, Traefik returns a 503 rather than a silent timeout, making it straightforward to add a wake middleware
+
+**Traefik static configuration** (`traefik/traefik.yml`):
+
+```yaml
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+  websecure:
+    address: ":443"
+
+providers:
+  swarm:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    network: ai_platform_network
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: admin@yourdomain.com
+      storage: /letsencrypt/acme.json
+      dnsChallenge:
+        provider: cloudflare   # swap to route53, digitalocean, etc. as needed
+        resolvers:
+          - "1.1.1.1:53"
+
+api:
+  dashboard: true   # accessible at traefik.yourdomain.com behind auth middleware
+```
+
+**Traefik dynamic configuration** — set as Docker labels on each service (shown in `docker-compose.yml` for the .NET API):
+
+```yaml
+services:
+  traefik:
+    image: traefik:v3.0
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/traefik.yml:/traefik.yml:ro
+      - traefik_letsencrypt:/letsencrypt
+    networks:
+      - ai_platform_network
+    deploy:
+      placement:
+        constraints: [node.role == manager]
+
+  webapi:
+    image: ai-platform/webapi:latest
+    networks:
+      - ai_platform_network
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.webapi.rule=Host(`yourdomain.com`)"
+        - "traefik.http.routers.webapi.tls=true"
+        - "traefik.http.routers.webapi.tls.certresolver=letsencrypt"
+        - "traefik.http.services.webapi.loadbalancer.server.port=8080"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24
+    networks:
+      - ai_platform_network
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.keycloak.rule=Host(`auth.yourdomain.com`)"
+        - "traefik.http.routers.keycloak.tls=true"
+        - "traefik.http.routers.keycloak.tls.certresolver=letsencrypt"
+        - "traefik.http.services.keycloak.loadbalancer.server.port=8080"
+```
+
+Generated app services receive their labels from `docker_run_tool` at deploy time (see Service 4 above) — Traefik picks them up automatically.
+
+**Traefik is the only service that requires the Docker socket**. It mounts it read-only (`ro`) on the manager node purely for service-label discovery. The Deep Agents sidecar does not need or use the socket — it talks to the Swarm API over TCP/TLS.
+
+---
+
+### 6. Next.js Frontend
 
 **Technology**: Next.js 14 App Router, TypeScript, React 18, TailwindCSS
+
+**Authentication**: `next-auth` with Keycloak OIDC provider (Authorization Code + PKCE). Access token stored server-side in an encrypted session; forwarded as `Authorization: Bearer` to the .NET backend.
 
 **Features**:
 - Student dashboard showing current module, progress percentage, completed tasks
@@ -319,36 +630,34 @@ MCP_PORT=5001
 - PR status tracker with CI check results and review status
 - Integrated Monaco code editor for in-browser coding exercises
 - AI chat interface for free-form questions and hints
-- Authentication UI (login, register, profile)
+- **App generation UI**: prompt input → live preview of deployed sandbox/project app
+- **Project management**: list of a user's project apps with status (running/idle/building)
 - Personality assessment interface with interactive questionnaires
 - Skill profiling dashboard showing strength areas and improvement opportunities
 - Learning material upload interface (PDF, Markdown, code snippets, video links)
-- UI interaction tracking for behavioral skill assessment
 - Personalized learning preferences configuration
-
-**Communication**:
-- Calls .NET backend API via `fetch` with JWT in `Authorization` header
-- Calls Java auth service for login/register
-- Stores JWT in `httpOnly` cookie or `localStorage` (configurable)
-- Server-side rendering for dashboard pages (improved performance)
-- Client-side rendering for interactive editor and chat
 
 **Routing**:
 - `/` → Landing page
-- `/login` → Authentication
+- `/login` → Keycloak OIDC redirect
 - `/dashboard` → Student progress overview
 - `/tasks` → Assigned GitHub issues
 - `/editor` → In-browser code workspace
 - `/chat` → AI assistant
+- `/apps` → User's generated apps (sandbox history + live projects)
+- `/apps/new` → App generation prompt interface
+- `/apps/{appName}` → Live preview and iteration for a project app
 - `/profile` → Student profile with personality and skills
 - `/materials` → Upload and manage custom learning materials
 - `/assessment` → Initial personality and skill assessment
 
 ---
 
-### 5. Google Gemini (AI Layer)
+### 7. Google Gemini (AI Layer — Edtech Task Generation)
 
-**Model**: Gemini 2.5 Flash (free tier for development, paid for production)
+**Model**: Gemini 2.5 Flash
+
+**Scope**: Used exclusively for the edtech learning loop — generating GitHub issues, reviewing PRs, providing hints. App generation uses Deep Agents (see Service 4).
 
 **Integration Method**: Tool calling (function calling) via MCP protocol
 
@@ -360,20 +669,11 @@ MCP_PORT=5001
 | `get_student_personality` | Retrieve student's personality profile and learning preferences | `student_id: string` |
 | `get_student_skills` | Retrieve student's skill assessment and proficiency levels | `student_id: string` |
 | `list_students_by_module` | Get all students in a specific module | `module_name: string` |
-| `create_github_issue` | Create and assign a learning task issue | `title: string, body: string, assignee: string, labels: string[], milestone: string` |
+| `create_github_issue` | Create and assign a learning task issue | `title, body, assignee, labels[], milestone` |
 | `add_github_comment` | Post a comment on an issue or PR | `issue_number: int, comment: string` |
-| `get_curriculum_context` | Query vector store for module content | `module_name: string, student_level: string` |
-| `get_student_materials` | Query vector store for student's uploaded learning materials | `student_id: string, topic: string` |
+| `get_curriculum_context` | Query vector store for module content | `module_name, student_level` |
+| `get_student_materials` | Query vector store for student's uploaded materials | `student_id, topic` |
 | `get_pr_diff` | Retrieve PR file changes for code review | `pr_number: int` |
-
-**Workflow**:
-1. .NET backend sends prompt with tool definitions
-2. Gemini analyzes student context and decides which tools to call
-3. Gemini returns tool call requests (JSON)
-4. .NET backend forwards GitHub tool calls to MCP server
-5. MCP server executes tools via Octokit.NET
-6. Results flow back: MCP → .NET → Gemini
-7. Gemini generates final response (task description, code review feedback)
 
 **Security**:
 - Gemini never receives secrets (API keys, tokens, connection strings)
@@ -383,7 +683,62 @@ MCP_PORT=5001
 
 ---
 
-### 6. GitHub (Repository & Task Management)
+### 8. Docker Swarm (Compute Layer)
+
+**Purpose**: Schedules, resource-caps, and network-isolates generated app containers. Replaces the raw Docker socket mount approach.
+
+**Day-one setup** (single VPS becomes a Swarm of one):
+
+```bash
+docker swarm init --advertise-addr <VPS_IP>
+docker node update --label-add role=build-worker $(docker node ls -q)
+```
+
+**Adding a second node** (when load warrants it):
+
+```bash
+# On the new VPS
+docker swarm join --token <WORKER_TOKEN> <MANAGER_IP>:2377
+docker node update --label-add role=build-worker <NEW_NODE_ID>
+```
+
+The sidecar, Traefik config, and .NET API are untouched by this operation.
+
+**Swarm stack shape** (`swarm/stack.yml`) — illustrates the deployment pattern; real services are created dynamically by `docker_run_tool`:
+
+```yaml
+version: '3.8'
+services:
+  example-generated-app:
+    image: custom_app1:latest
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.labels.role == build-worker]
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.example-generated-app.rule=Host(`example-generated-app.yourdomain.com`)"
+        - "traefik.http.routers.example-generated-app.tls=true"
+        - "traefik.http.routers.example-generated-app.tls.certresolver=letsencrypt"
+        - "traefik.http.services.example-generated-app.loadbalancer.server.port=3000"
+    networks:
+      - ai_platform_network
+
+networks:
+  ai_platform_network:
+    driver: overlay
+    attachable: true
+```
+
+The overlay network (`driver: overlay`) enables cross-node service-to-service communication. Traefik, running on the manager, resolves service names across the overlay to whichever build node the container landed on.
+
+---
+
+### 9. GitHub (Repository & Task Management)
 
 **Repository Structure**: Single shared public open-source repository
 
@@ -394,65 +749,68 @@ MCP_PORT=5001
 
 **Issue Management**:
 - Issues represent learning tasks assigned to students
-- Labels: module (e.g., `module:dotnet-basics`), difficulty (e.g., `difficulty:intermediate`), language (e.g., `lang:csharp`)
-- Assignee: Student's GitHub username
-- Milestone: Current module name
+- Labels: module (e.g., `module:dotnet-basics`), difficulty, language
 - Body: Markdown with acceptance criteria, hints, resources
-
-**Pull Requests**:
-- Title format: `feat: implement JWT validation #42`
-- Body must include: `Closes #{issue_number}`
-- Target branch: `develop` (students), `main` (maintainers)
-- Branch protection: CI must pass, 1 approval required
 
 **GitHub App**:
 - Token type: GitHub App installation token (not personal access token)
 - Permissions: Issues (R/W), Pull Requests (R/W), Contents (R), Webhooks (R)
-- Webhooks: PR opened, issue closed, PR merged
-- **Token stored only in MCP server** (never in .NET backend)
+- **Token stored only in MCP server** (never in .NET backend or sidecar)
 
 ---
 
-### 7. Vector Store (RAG)
+### 10. Vector Store (RAG)
 
 **Technology**: Qdrant (or pgvector for early stage)
 
-**Purpose**: Store and retrieve curriculum content for context-aware task generation
-
 **Data Stored**:
-- Curriculum module descriptions (embedded)
-- Task templates by difficulty level (embedded)
-- Concept explanations and code examples (embedded)
-- Learning objectives and acceptance criteria patterns (embedded)
-- Student personality profiles (vectorized)
-- Student skill assessments (vectorized)
-- Custom student-uploaded course materials (embedded)
+- Curriculum module descriptions
+- Task templates by difficulty level
+- Concept explanations and code examples
+- Learning objectives and acceptance criteria patterns
+- Student personality profiles
+- Student skill assessments
+- Custom student-uploaded course materials
 
-**Query Flow**:
+**Query Flow** (edtech task generation):
 1. Student's current module, level, personality, and skills retrieved from DB
-2. Student's uploaded materials retrieved from vector store (if any)
-3. Vector search executed with query: `"Generate task for {module} at {level} for {personality_type} learner"`
-4. Top 5 most relevant chunks retrieved (from curriculum + student materials)
-5. Chunks injected into Gemini prompt as RAG context with personality profile
-6. Gemini generates personalized task aligned with curriculum, student preferences, and learning style
+2. Student's uploaded materials retrieved from vector store
+3. Vector search executed: `"Generate task for {module} at {level} for {personality_type} learner"`
+4. Top 5 most relevant chunks retrieved
+5. Chunks injected into Gemini prompt as RAG context
+6. Gemini generates personalized task
 
-**Embedding Model**: `text-embedding-004` (Google) or `all-MiniLM-L6-v2` (open-source)
+**Embedding Model**: `text-embedding-004` (Google) or `all-MiniLM-L6-v2`
 
 ---
 
-### 8. Database (PostgreSQL)
+### 11. Database (PostgreSQL)
+
+**Dual role**: Persists all platform data AND stores Deep Agents checkpoint state for in-flight builds. Keycloak runs its own separate database instance.
 
 **Schema Overview**:
 
 **Students Table**:
 - `id` (UUID, PK)
+- `keycloak_user_id` (string, unique — links to Keycloak user; replaces local credential storage)
 - `github_username` (string, unique)
 - `email` (string, unique)
 - `current_module_id` (FK)
 - `level` (enum: beginner, intermediate, advanced)
 - `personality_vector_id` (string, references Qdrant)
 - `skill_vector_id` (string, references Qdrant)
-- `learning_preferences` (JSONB: pace, style, preferred topics)
+- `learning_preferences` (JSONB)
+- `created_at`, `updated_at`
+
+**Apps Table**:
+- `id` (UUID, PK)
+- `user_id` (FK → students.id)
+- `name` (string, unique — used as Swarm service name and subdomain)
+- `app_type` (VARCHAR(16): `'sandbox'` | `'project'`)
+- `status` (enum: building, running, idle, failed, deleted)
+- `workspace_path` (string — jailed path for Deep Agents)
+- `last_active_at` (TIMESTAMPTZ)
+- `expires_at` (TIMESTAMPTZ — set for sandbox, null for project)
 - `created_at`, `updated_at`
 
 **Modules Table**:
@@ -482,8 +840,8 @@ MCP_PORT=5001
 **AuditLogs Table**:
 - `id` (UUID, PK)
 - `trace_id` (string)
-- `action` (string: "task_generated", "pr_reviewed", "github_operation", "personality_assessed", "material_uploaded")
-- `actor` (string: "gemini", "maintainer", "student", "mcp_server")
+- `action` (string: `task_generated`, `pr_reviewed`, `github_operation`, `app_generated`, `app_deployed`, `app_scaled`, `personality_assessed`, `material_uploaded`)
+- `actor` (string: `gemini`, `deep_agents`, `maintainer`, `student`, `mcp_server`, `cleanup_worker`)
 - `payload` (JSONB)
 - `created_at`
 
@@ -501,85 +859,16 @@ MCP_PORT=5001
 - `student_id` (FK)
 - `assessment_type` (enum: initial_survey, behavioral_analysis, ui_interaction)
 - `raw_data` (JSONB)
-- `personality_traits` (JSONB: learning_style, pace_preference, collaboration_preference)
+- `personality_traits` (JSONB)
 - `assessed_at`
 
 ---
 
 ## 👥 User Stories & Use Cases
 
-### UML Use Case Diagram
-
-```mermaid
-graph TB
-    subgraph "Actors"
-        Student((Student))
-        Maintainer((Maintainer))
-        AI((AI Agent<br/>Gemini))
-        GHA((GitHub<br/>Actions))
-        MCP((MCP<br/>Server))
-    end
-
-    subgraph "Use Cases"
-        UC1[Receive AI-Generated<br/>Learning Task]
-        UC2[Complete Task via PR]
-        UC3[Get Automated CI Feedback]
-        UC4[Receive AI Code Review]
-        UC5[Get Next Task<br/>Auto-Assigned]
-        UC6[Trigger Bulk Task<br/>Generation]
-        UC7[Review and Approve PR]
-        UC8[Use In-Browser<br/>Code Editor]
-        UC9[Ask AI Questions<br/>in Chat]
-        UC10[View Audit Trail<br/>of AI Actions]
-        UC11[Enforce Branch<br/>Protection Rules]
-        UC12[Run CI Pipeline]
-        UC13[Execute GitHub<br/>Operations]
-    end
-
-    Student -->|assigned by AI| UC1
-    Student -->|creates| UC2
-    Student -->|receives| UC3
-    Student -->|receives| UC4
-    Student -->|automatically gets| UC5
-    Student -->|codes in| UC8
-    Student -->|interacts with| UC9
-
-    Maintainer -->|initiates| UC6
-    Maintainer -->|performs| UC7
-    Maintainer -->|reviews| UC10
-    Maintainer -->|configures| UC11
-
-    AI -->|generates| UC1
-    AI -->|posts| UC4
-    AI -->|triggers| UC5
-    AI -->|creates issues for| UC6
-    AI -->|delegates to| MCP
-
-    MCP -->|executes| UC13
-    MCP -->|creates issues| UC1
-    MCP -->|posts comments| UC4
-
-    GHA -->|executes| UC3
-    GHA -->|triggers| UC4
-    GHA -->|runs| UC12
-
-    UC2 -->|triggers| UC3
-    UC3 -->|triggers| UC4
-    UC7 -->|closes issue| UC5
-    UC12 -->|enforces| UC11
-    UC1 -->|via| UC13
-    UC4 -->|via| UC13
-
-    style Student fill:#4285f4,color:#fff
-    style Maintainer fill:#34a853,color:#fff
-    style AI fill:#ea4335,color:#fff
-    style GHA fill:#fbbc04,color:#000
-    style MCP fill:#ff6b6b,color:#fff
-```
-
 ### Key User Stories
 
-#### Student Stories
+#### Student Stories (edtech mode)
 
 1. **As a student**, I want to receive a GitHub issue with a clearly scoped learning task so I know exactly what to build next.
    - **Acceptance**: Issue contains title, description, acceptance criteria, hints, and resource links
@@ -588,48 +877,50 @@ graph TB
    - **Acceptance**: GitHub Actions executes within 5 minutes of PR creation and posts status
 
 3. **As a student**, I want Gemini to review my PR and post comments so I get AI feedback before human review.
-   - **Acceptance**: AI review posted within 10 minutes, highlights issues and suggests improvements
+   - **Acceptance**: AI review posted within 10 minutes
 
 4. **As a student**, I want my next task automatically assigned when I close an issue so I never have to wait for a teacher.
    - **Acceptance**: New issue created and assigned within 2 minutes of PR merge
 
-5. **As a student**, I want an in-browser code editor with AI assistance so I can experiment without leaving the platform.
-   - **Acceptance**: Monaco editor loads in <3s, AI autocomplete works, code runs in sandbox
+5. **As a student**, I want to build a sandbox app as part of a lesson so I can apply concepts immediately.
+   - **Acceptance**: Sandbox app generated and running on a live HTTPS URL within 60 seconds; auto-cleaned when TTL expires
 
-6. **As a student**, I want to ask free-form questions to the AI chat so I can get unstuck without opening an issue.
-   - **Acceptance**: Chat responds in <5s, provides code examples, links to relevant docs
-
-7. **As a student**, I want to upload my own learning materials so the AI can create tasks based on my preferred resources.
+6. **As a student**, I want to upload my own learning materials so the AI can create tasks based on my preferred resources.
    - **Acceptance**: File upload successful, material vectorized within 5 minutes, AI incorporates in next task
 
-8. **As a student**, I want the AI to understand my learning style and personality so tasks match how I learn best.
-   - **Acceptance**: Initial personality assessment completed, traits captured, task difficulty and style adapt accordingly
+7. **As a student**, I want the AI to understand my learning style so tasks match how I learn best.
+   - **Acceptance**: Personality assessment captured, task difficulty and style adapt accordingly
 
-9. **As a student**, I want my progress tracked through both code contributions and UI interactions so the AI has a complete picture of my skills.
-   - **Acceptance**: UI interactions logged, skill assessments updated after each session, reflected in next task
+#### Builder Stories (project mode)
+
+8. **As a builder**, I want to describe an app and have it generated and deployed immediately so I can see it running without any setup.
+   - **Acceptance**: App deployed to `https://{appName}.yourdomain.com` within 90 seconds of prompt submission
+
+9. **As a builder**, I want to iterate on my app across multiple sessions so I can build something real over time.
+   - **Acceptance**: Workspace persists between sessions; app wakes from idle on next request with <30s cold start
+
+10. **As a builder**, I want my app to scale to zero when I'm not using it so I'm not consuming resources unnecessarily.
+    - **Acceptance**: App scales to 0 replicas after 30 minutes of idle; scales back to 1 on next request
+
+11. **As a builder**, I want a durable HTTPS subdomain for my project app so I can share it with others.
+    - **Acceptance**: `https://{appName}.yourdomain.com` remains stable across idle cycles and restarts
 
 #### Maintainer Stories
 
-10. **As a maintainer**, I want to trigger bulk task generation for all students in a module so I can run cohort-style learning sessions.
+12. **As a maintainer**, I want to trigger bulk task generation for all students in a module.
     - **Acceptance**: Single API call generates tasks for all students in specified module
 
-11. **As a maintainer**, I want all PRs to require passing CI and one approval so code quality is enforced automatically.
-    - **Acceptance**: Branch protection blocks merge if CI fails or no approval exists
+13. **As a maintainer**, I want all AI actions logged with audit trails so I can review what the AI did and why.
+    - **Acceptance**: Every Gemini and Deep Agents tool call logged with trace ID, timestamp, input/output
 
-12. **As a maintainer**, I want all AI actions logged with audit trails so I can review what the AI did and why.
-    - **Acceptance**: Every Gemini tool call logged with trace ID, timestamp, input/output
-
-13. **As a maintainer**, I want to manually assign tasks to students so I can provide custom learning paths.
-    - **Acceptance**: Web UI allows creating custom issue with student assignee
-
-14. **As a maintainer**, I want to view student personality profiles and skill assessments to understand how to support them better.
-    - **Acceptance**: Dashboard shows personality traits, skill levels, learning preferences for each student
+14. **As a maintainer**, I want to view build queue depth and host resource usage so I know when to add a Swarm node.
+    - **Acceptance**: Dashboard shows current in-flight builds, CPU/RAM on each Swarm node
 
 ---
 
 ## 🤖 AI Agent Flow
 
-### AI Task Generation Sequence
+### AI Task Generation Sequence (edtech mode)
 
 ```mermaid
 sequenceDiagram
@@ -643,50 +934,79 @@ sequenceDiagram
     participant GH as GitHub API
     participant Student as Student
 
-    M->>API: POST /api/tasks/generate<br/>{student_id}
+    M->>API: POST /api/tasks/generate {student_id}
     activate API
 
     API->>DB: SELECT student, module, level, personality, skills
-    DB-->>API: Student profile with personality & skills
+    DB-->>API: Student profile
 
-    API->>VS: Vector search:<br/>"Generate task for {module} {level}<br/>personality: {traits}<br/>student materials included"
-    VS-->>API: Top 5 curriculum chunks<br/>+ student materials (if any)
+    API->>VS: Vector search: curriculum + student materials
+    VS-->>API: Top 5 relevant chunks
 
-    API->>Gemini: POST /v1/generateContent<br/>Prompt: student context + chunks<br/>Tools: [get_student_progress, create_github_issue, ...]
+    API->>Gemini: Prompt: student context + chunks + tools
     activate Gemini
-
-    Gemini->>Gemini: Analyze context<br/>Decide: need progress data
     Gemini-->>API: Tool call: get_student_progress(student_id)
     deactivate Gemini
 
     API->>DB: SELECT tasks WHERE student_id
     DB-->>API: Completed tasks list
 
-    API->>Gemini: Tool result: {completed: 15, current_level: "intermediate"}
+    API->>Gemini: Tool result: {completed: 15, level: "intermediate"}
     activate Gemini
-
-    Gemini->>Gemini: Generate task:<br/>title, body, difficulty
-    Gemini-->>API: Tool call: create_github_issue({<br/>title: "Implement repository pattern",<br/>body: "## Objective\n...",<br/>assignee: "student123",<br/>labels: ["module:dotnet", "difficulty:intermediate"]<br/>})
+    Gemini-->>API: Tool call: create_github_issue({title, body, assignee, labels})
     deactivate Gemini
 
-    API->>MCP: POST /mcp/tools/create-issue<br/>{title, body, assignee, labels}
+    API->>MCP: POST /mcp/tools/create-issue
     activate MCP
-    MCP->>GH: POST /repos/{owner}/{repo}/issues<br/>(via Octokit.NET)
+    MCP->>GH: POST /repos/{owner}/{repo}/issues
     GH-->>MCP: Issue #42 created
-    MCP-->>API: {issue_number: 42, url: "..."}
+    MCP-->>API: {issue_number: 42, url}
     deactivate MCP
 
-    API->>DB: INSERT INTO tasks<br/>(student_id, github_issue_number, status: "assigned")
-    DB-->>API: Task record saved
-
-    API->>DB: INSERT INTO audit_logs<br/>(action: "task_generated", actor: "gemini")
-
-    API-->>M: 201 Created<br/>{issue_number: 42, url: "..."}
+    API->>DB: INSERT INTO tasks (student_id, github_issue_number, status: "assigned")
+    API->>DB: INSERT INTO audit_logs (action: "task_generated", actor: "gemini")
+    API-->>M: 201 Created {issue_number: 42}
     deactivate API
 
-    GH->>Student: Email notification:<br/>"You've been assigned issue #42"
+    GH->>Student: Email: "You've been assigned issue #42"
+```
 
-    Student->>GH: View issue #42
+### App Generation Sequence (sandbox/project mode)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as User
+    participant API as .NET Backend
+    participant DB as PostgreSQL
+    participant Sidecar as Deep Agents Sidecar
+    participant Swarm as Docker Swarm
+    participant Traefik as Traefik
+
+    User->>API: POST /api/apps/generate {prompt, app_type}
+    activate API
+
+    API->>DB: INSERT INTO apps (name, app_type, status: "building", workspace_path)
+    API->>Sidecar: POST /generate {app_name, prompt, app_type, user_id}
+    activate Sidecar
+
+    Sidecar->>Sidecar: Deep Agents tool loop:<br/>write_file / edit_file / execute<br/>(interrupt_on per app_type)
+    Sidecar->>Sidecar: docker_build_tool(app_name, workspace_path)
+    Sidecar->>Swarm: Create service with Traefik labels<br/>(constrained to build-worker nodes)
+    Swarm-->>Sidecar: Service deployed
+    Swarm->>Traefik: Label change detected — route registered automatically
+
+    Sidecar->>DB: UPDATE apps SET status='running', last_active_at=now()
+    Sidecar->>DB: INSERT INTO audit_logs (action: "app_deployed", actor: "deep_agents")
+    Sidecar-->>API: {app_name, url: "https://appname.yourdomain.com"}
+    deactivate Sidecar
+
+    API-->>User: 201 Created {url: "https://appname.yourdomain.com"}
+    deactivate API
+
+    User->>Traefik: GET https://appname.yourdomain.com
+    Traefik->>Swarm: Route to app service via overlay network
+    Swarm-->>User: Live app response
 ```
 
 ### AI Code Review Flow
@@ -701,41 +1021,27 @@ sequenceDiagram
     participant Gemini as Gemini 2.5 Flash
     participant MCP as MCP Server
 
-    Student->>GH: Open PR #45<br/>Closes #42
+    Student->>GH: Open PR #45 — Closes #42
     GH->>Actions: Trigger: ai-code-review.yml
-
-    activate Actions
-    Actions->>API: POST /api/ai/review-pr<br/>{pr_number: 45}
+    Actions->>API: POST /api/ai/review-pr {pr_number: 45}
     activate API
 
-    API->>MCP: POST /mcp/tools/get-pr-diff<br/>{pr_number: 45}
-    activate MCP
-    MCP->>GH: GET /repos/{owner}/{repo}/pulls/45/files<br/>(via Octokit.NET)
+    API->>MCP: POST /mcp/tools/get-pr-diff {pr_number: 45}
+    MCP->>GH: GET /pulls/45/files
     GH-->>MCP: Diff content
-    MCP-->>API: {files: [...], changes: "..."}
-    deactivate MCP
+    MCP-->>API: {files, changes}
 
-    API->>Gemini: POST /v1/generateContent<br/>Prompt: "Review this code diff:<br/>{diff}<br/>Provide feedback on:<br/>- Code quality<br/>- Test coverage<br/>- SOLID principles"
-    activate Gemini
+    API->>Gemini: Prompt: review diff for code quality, SOLID, coverage
+    Gemini-->>API: Review feedback
 
-    Gemini->>Gemini: Analyze diff<br/>Check for issues
-    Gemini-->>API: Review feedback:<br/>"1. Missing null checks in line 23<br/>2. Consider extracting method at line 45<br/>3. Add unit test for edge case"
-    deactivate Gemini
-
-    API->>MCP: POST /mcp/tools/add-comment<br/>{issue_number: 45, comment: feedback}
-    activate MCP
-    MCP->>GH: POST /repos/{owner}/{repo}/issues/45/comments<br/>(via Octokit.NET)
+    API->>MCP: POST /mcp/tools/add-comment {issue_number: 45, comment: feedback}
+    MCP->>GH: POST /issues/45/comments
     GH-->>MCP: Comment posted
     MCP-->>API: Success
-    deactivate MCP
 
     API-->>Actions: 200 OK
     deactivate API
-    Actions-->>GH: Workflow completed
-    deactivate Actions
-
     GH->>Student: Email: "AI reviewed your PR"
-    Student->>GH: View AI comments<br/>Address feedback
 ```
 
 ---
@@ -746,170 +1052,116 @@ sequenceDiagram
 
 ```mermaid
 graph LR
-    subgraph "Student Actions"
-        S1[Student Registers]
-        S2[Student Assigned Issue]
-        S3[Student Opens PR]
-        S4[Student Receives Feedback]
-        S5[PR Merged]
+    subgraph "Edtech Flow"
+        E1[Student Registers]
+        E2[AI Generates Issue]
+        E3[Student Opens PR]
+        E4[AI Reviews Code]
+        E5[PR Merged → Next Task]
+    end
+
+    subgraph "Builder Flow"
+        B1[User Submits Prompt]
+        B2[Deep Agents Builds App]
+        B3[App Deployed to Swarm]
+        B4[User Iterates]
+        B5[App Idles → Scale to Zero]
     end
 
     subgraph "Data Stores"
-        AuthDB[(Auth DB<br/>Users)]
-        MainDB[(Main DB<br/>Progress)]
-        VectorDB[(Vector DB<br/>Curriculum)]
-        GitHub[(GitHub<br/>Issues/PRs)]
+        AuthDB[(Keycloak DB)]
+        MainDB[(Main DB<br/>+ Checkpoint State)]
+        VectorDB[(Vector DB)]
+        GitHub[(GitHub)]
     end
 
     subgraph "Processing"
-        Auth[Auth Service<br/>JWT]
-        Backend[.NET API<br/>Orchestration]
-        AI[Gemini<br/>Intelligence]
-        MCP[MCP Server<br/>GitHub Ops]
-        CI[GitHub Actions<br/>Validation]
+        Keycloak[Keycloak OIDC]
+        Backend[.NET API]
+        Gemini[Gemini — task gen]
+        DeepAgents[Deep Agents — app gen]
+        MCP[MCP Server]
+        CI[GitHub Actions]
+        Swarm[Docker Swarm]
     end
 
-    S1 -->|POST /register| Auth
-    Auth -->|Store user| AuthDB
-    Auth -->|Return JWT| S1
+    E1 -->|OIDC login| Keycloak --> AuthDB
+    E1 -->|JWT + Profile| Backend --> MainDB
+    Backend -->|task gen| Gemini --> VectorDB
+    Gemini -->|create_issue tool| MCP --> GitHub --> E2
 
-    S1 -->|JWT + Profile| Backend
-    Backend -->|Create student| MainDB
-    Backend -->|Request task| AI
-    AI -->|Query curriculum| VectorDB
-    AI -->|create_github_issue tool| MCP
-    MCP -->|Octokit.NET| GitHub
-    GitHub -->|Assign| S2
+    E2 --> E3 --> GitHub --> CI --> E4
+    CI --> Backend --> MCP --> GitHub
+    E4 --> E5 --> Backend --> MainDB
+    E5 --> Gemini
 
-    S2 -->|Clone & Code| S3
-    S3 -->|Push branch| GitHub
-    GitHub -->|Trigger| CI
-    CI -->|Run tests| S4
-    CI -->|Call AI review| Backend
-    Backend -->|get_pr_diff tool| MCP
-    MCP -->|Fetch diff| GitHub
-    Backend -->|Analyze diff| AI
-    AI -->|add_comment tool| MCP
-    MCP -->|Post feedback| GitHub
-    GitHub -->|Notify| S4
+    B1 -->|POST /api/apps/generate| Backend
+    Backend -->|POST /generate| DeepAgents
+    DeepAgents -->|checkpoint| MainDB
+    DeepAgents -->|build + deploy| Swarm --> B3
+    B3 --> B4 --> DeepAgents
+    B4 -->|idle 30min| B5
+    B5 -->|wake on request| Swarm
 
-    S4 -->|Update code| S3
-    S3 -->|Maintainer approves| S5
-    S5 -->|Merge event| Backend
-    Backend -->|Update progress| MainDB
-    Backend -->|Generate next task| AI
-    AI -->|create_github_issue tool| MCP
-    MCP -->|Create issue| GitHub
-    GitHub -->|Loop to| S2
-
-    style AI fill:#ea4335,color:#fff
-    style Auth fill:#34a853,color:#fff
+    style Gemini fill:#4285f4,color:#fff
+    style DeepAgents fill:#e67e22,color:#fff
     style Backend fill:#512bd4,color:#fff
     style MCP fill:#ff6b6b,color:#fff
-    style CI fill:#fbbc04,color:#000
+    style Swarm fill:#2c3e50,color:#fff
+    style Keycloak fill:#00688B,color:#fff
 ```
-
-### Data Consistency Rules
-
-- **Student progress** is updated atomically after PR merge (transaction)
-- **Task history** is append-only (never deleted, only marked completed)
-- **Audit logs** are immutable (JSONB payload, no updates)
-- **Vector store** is eventually consistent (updated nightly via batch job)
-- **GitHub** is source of truth for issue/PR state (not duplicated in DB)
-- **MCP server** is stateless (no database, queries GitHub API for current state)
 
 ---
 
 ## 🔄 CI/CD Pipeline
 
-### CI/CD Pipeline Flow
+### Pipeline Flow
 
 ```mermaid
 flowchart TD
-    Start([Student Pushes Code]) --> DetectChange{Which Service<br/>Changed?}
+    Start([Student Pushes Code]) --> DetectChange{Which Service Changed?}
 
     DetectChange -->|src/backend/**| DotNetPipeline
-    DetectChange -->|src/auth/**| JavaPipeline
     DetectChange -->|src/frontend/**| NextPipeline
     DetectChange -->|src/mcp/**| MCPPipeline
+    DetectChange -->|sidecar/**| SidecarPipeline
 
     subgraph DotNetPipeline [.NET Backend Pipeline]
-        DN1[Setup .NET 8 SDK]
-        DN2[Restore NuGet Packages]
-        DN3[Build Solution]
-        DN4[Run Unit Tests<br/>with Coverage]
-        DN5[Run Integration Tests<br/>Testcontainers]
-        DN6{All Tests Pass?}
-        DN7[Post Coverage Report<br/>to PR]
-        DN8[Fail CI Check ❌]
-
-        DN1 --> DN2 --> DN3 --> DN4 --> DN5 --> DN6
-        DN6 -->|Yes| DN7
-        DN6 -->|No| DN8
-    end
-
-    subgraph JavaPipeline [Java Auth Pipeline]
-        J1[Setup Java 21]
-        J2[Maven Clean Install]
-        J3[Run Tests]
-        J4{Tests Pass?}
-        J5[Success ✅]
-        J6[Fail CI Check ❌]
-
-        J1 --> J2 --> J3 --> J4
-        J4 -->|Yes| J5
-        J4 -->|No| J6
+        DN1[Setup .NET 8 SDK] --> DN2[Restore NuGet] --> DN3[Build] --> DN4[Unit Tests] --> DN5[Integration Tests] --> DN6{Pass?}
+        DN6 -->|Yes| DN7[Coverage Report]
+        DN6 -->|No| DN8[Fail ❌]
     end
 
     subgraph NextPipeline [Next.js Frontend Pipeline]
-        N1[Setup Node.js 20]
-        N2[npm ci]
-        N3[TypeScript Check]
-        N4[Run Jest Tests]
-        N5[Build Production]
-        N6{All Checks Pass?}
-        N7[Success ✅]
-        N8[Fail CI Check ❌]
-
-        N1 --> N2 --> N3 --> N4 --> N5 --> N6
-        N6 -->|Yes| N7
-        N6 -->|No| N8
+        N1[Setup Node 20] --> N2[npm ci] --> N3[TypeScript Check] --> N4[Jest Tests] --> N5[Build] --> N6{Pass?}
+        N6 -->|Yes| N7[Success ✅]
+        N6 -->|No| N8[Fail ❌]
     end
 
     subgraph MCPPipeline [MCP Server Pipeline]
-        M1[Setup .NET 8 SDK]
-        M2[Restore NuGet Packages]
-        M3[Build MCP Service]
-        M4[Run MCP Unit Tests]
-        M5{Tests Pass?}
-        M6[Success ✅]
-        M7[Fail CI Check ❌]
+        M1[Setup .NET 8] --> M2[Restore] --> M3[Build] --> M4[Unit Tests] --> M5{Pass?}
+        M5 -->|Yes| M6[Success ✅]
+        M5 -->|No| M7[Fail ❌]
+    end
 
-        M1 --> M2 --> M3 --> M4 --> M5
-        M5 -->|Yes| M6
-        M5 -->|No| M7
+    subgraph SidecarPipeline [Deep Agents Sidecar Pipeline]
+        S1[Setup Python 3.11] --> S2[pip install] --> S3[pytest] --> S4{Pass?}
+        S4 -->|Yes| S5[Success ✅]
+        S4 -->|No| S6[Fail ❌]
     end
 
     DN7 --> AIReview[AI Code Review]
-    J5 --> AIReview
     N7 --> AIReview
     M6 --> AIReview
+    S5 --> AIReview
 
     AIReview --> AR1[Call .NET /api/ai/review-pr]
     AR1 --> AR2[Gemini Analyzes Diff via MCP]
     AR2 --> AR3[MCP Posts Review Comment]
-    AR3 --> WaitApproval{Maintainer<br/>Approval?}
+    AR3 --> WaitApproval{Maintainer Approval?}
 
     WaitApproval -->|Yes| Merge[Merge to develop]
-    WaitApproval -->|No| RequestChanges[Request Changes]
-    RequestChanges --> Start
-
-    DN8 --> BlockMerge[Block Merge ❌]
-    J6 --> BlockMerge
-    N8 --> BlockMerge
-    M7 --> BlockMerge
-    BlockMerge --> NotifyStudent[Notify Student]
-    NotifyStudent --> Start
+    WaitApproval -->|No| RequestChanges[Request Changes] --> Start
 
     Merge --> Webhook[GitHub Webhook Fires]
     Webhook --> NextTask[Generate Next Task]
@@ -917,11 +1169,30 @@ flowchart TD
 
     style AIReview fill:#ea4335,color:#fff
     style Merge fill:#34a853,color:#fff
-    style BlockMerge fill:#d93025,color:#fff
-    style MCPPipeline fill:#ff6b6b,color:#fff
 ```
 
+Keycloak has no CI pipeline — it is a pre-built container, configured via realm import JSON checked into the repo, not custom code.
+
 ### Pipeline Configuration Files
+
+**`.github/workflows/sidecar.yml`**:
+```yaml
+name: Deep Agents Sidecar CI
+on:
+  pull_request:
+    paths:
+      - 'sidecar/**'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r sidecar/requirements.txt
+      - run: pytest sidecar/tests/
+```
 
 **`.github/workflows/dotnet-backend.yml`**:
 ```yaml
@@ -942,26 +1213,6 @@ jobs:
       - run: dotnet build --no-restore
       - run: dotnet test --no-build --collect:"XPlat Code Coverage"
       - uses: codecov/codecov-action@v4
-```
-
-**`.github/workflows/mcp-server.yml`**:
-```yaml
-name: MCP Server CI
-on:
-  pull_request:
-    paths:
-      - 'src/mcp/**'
-jobs:
-  build-test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      - run: dotnet restore src/mcp
-      - run: dotnet build src/mcp --no-restore
-      - run: dotnet test src/mcp --no-build
 ```
 
 **`.github/workflows/ai-code-review.yml`**:
@@ -1004,41 +1255,6 @@ jobs:
 
 ## 🔀 GitHub Workflow
 
-### GitHub Workflow Diagram
-
-```mermaid
-gitGraph
-    commit id: "Initial commit"
-    branch develop
-    checkout develop
-    commit id: "Setup project structure"
-
-    branch feature/issue-1-auth
-    checkout feature/issue-1-auth
-    commit id: "Add JWT validation"
-    commit id: "Add unit tests"
-    checkout develop
-    merge feature/issue-1-auth tag: "PR #1 merged"
-
-    branch feature/issue-2-db
-    checkout feature/issue-2-db
-    commit id: "Setup EF Core"
-    commit id: "Add migrations"
-    checkout develop
-    merge feature/issue-2-db tag: "PR #2 merged"
-
-    branch feature/issue-3-gemini
-    checkout feature/issue-3-gemini
-    commit id: "Integrate Gemini API"
-    commit id: "Add tool calling"
-    commit id: "Fix: Handle API errors" tag: "AI review feedback"
-    checkout develop
-    merge feature/issue-3-gemini tag: "PR #3 merged"
-
-    checkout main
-    merge develop tag: "Release v1.0.0"
-```
-
 ### Branch & PR Conventions
 
 #### Branch Naming
@@ -1050,11 +1266,6 @@ docs/issue-{number}-{short-description}
 refactor/issue-{number}-{short-description}
 ```
 
-**Examples**:
-- `feature/issue-42-implement-jwt-validation`
-- `fix/issue-87-resolve-null-reference`
-- `docs/issue-15-add-api-documentation`
-
 #### PR Title Format
 
 ```
@@ -1063,68 +1274,35 @@ refactor/issue-{number}-{short-description}
 
 **Types**: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`
 
-**Examples**:
-- `feat: implement repository pattern #42`
-- `fix: resolve null reference in progress tracker #87`
-- `docs: add API documentation for task endpoints #15`
-
-#### PR Body Template
-
-```markdown
-## Closes
-Closes #{issue_number}
-
-## Summary
-Brief description of what this PR does.
-
-## Changes
-- Added X feature
-- Fixed Y bug
-- Refactored Z component
-
-## Testing
-- [ ] Unit tests added/updated
-- [ ] Integration tests pass
-- [ ] Manual testing completed
-
-## Screenshots (if applicable)
-```
-
 #### Merge Strategy
 
-- **Student PRs**: Merge to `develop` via "Squash and merge"
-- **Release PRs**: Merge `develop` to `main` via "Merge commit"
+- **Student PRs**: Squash and merge to `develop`
+- **Release PRs**: Merge commit `develop` → `main`
 - **Hotfixes**: Create from `main`, merge back to `main` and `develop`
 
 #### Branch Protection Rules
 
 **`main` branch**:
-- Require PR before merging
-- Require 2 approvals from maintainers
-- Require status checks to pass (all CI pipelines)
-- Require branches to be up to date
-- No force pushes
-- No deletions
+- Require PR before merging, 2 maintainer approvals, all CI must pass, no force pushes
 
 **`develop` branch**:
-- Require PR before merging
-- Require 1 approval from maintainer
-- Require status checks to pass
-- Allow force pushes from maintainers only
+- Require PR before merging, 1 maintainer approval, all CI must pass
 
 ---
 
 ## 🌐 API Contract Summary
 
-### Authentication Endpoints (Java Auth Service)
+### Authentication (Keycloak OIDC — standard endpoints, not custom)
 
-| Method | Endpoint | Description | Auth Required |
-|--------|----------|-------------|---------------|
-| POST | `/api/auth/register` | Create new user account | No |
-| POST | `/api/auth/login` | Login and receive JWT | No |
-| POST | `/api/auth/refresh` | Refresh JWT token | Yes (refresh token) |
-| GET | `/api/auth/profile` | Get user profile | Yes |
-| PUT | `/api/auth/profile` | Update user profile | Yes |
+| Flow | Endpoint | Notes |
+|------|----------|-------|
+| Login | `GET /realms/ai-learning-platform/protocol/openid-connect/auth` | Redirect to Keycloak login page |
+| Token | `POST /realms/ai-learning-platform/protocol/openid-connect/token` | Exchange code for JWT |
+| Refresh | `POST /realms/ai-learning-platform/protocol/openid-connect/token` | `grant_type=refresh_token` |
+| User info | `GET /realms/ai-learning-platform/protocol/openid-connect/userinfo` | Standard OIDC claims |
+| JWKS | `GET /realms/ai-learning-platform/protocol/openid-connect/certs` | Used by .NET to validate JWTs |
+
+The frontend uses `next-auth` to handle the OIDC flow; students never call these endpoints directly.
 
 ### Student Endpoints (.NET Backend)
 
@@ -1132,8 +1310,8 @@ Brief description of what this PR does.
 |--------|----------|-------------|---------------|
 | GET | `/api/students/me` | Get current student profile | Yes |
 | GET | `/api/students/me/progress` | Get progress summary | Yes |
-| GET | `/api/students/me/personality` | Get personality profile and learning preferences | Yes |
-| GET | `/api/students/me/skills` | Get skill assessment and proficiency levels | Yes |
+| GET | `/api/students/me/personality` | Get personality profile | Yes |
+| GET | `/api/students/me/skills` | Get skill assessment | Yes |
 | GET | `/api/students/me/tasks` | List assigned tasks | Yes |
 | GET | `/api/students/me/tasks/{id}` | Get task details | Yes |
 | POST | `/api/students/me/tasks/{id}/start` | Mark task as in progress | Yes |
@@ -1141,7 +1319,17 @@ Brief description of what this PR does.
 | GET | `/api/students/me/materials` | List uploaded materials | Yes |
 | DELETE | `/api/students/me/materials/{id}` | Delete uploaded material | Yes |
 | POST | `/api/students/me/personality/assess` | Submit personality assessment | Yes |
-| POST | `/api/students/me/ui-interactions` | Log UI interaction for skill tracking | Yes |
+| POST | `/api/students/me/ui-interactions` | Log UI interaction | Yes |
+
+### App Generation Endpoints (.NET Backend)
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| POST | `/api/apps/generate` | Generate and deploy an app | Yes |
+| GET | `/api/apps` | List user's apps | Yes |
+| GET | `/api/apps/{name}` | Get app status and URL | Yes |
+| POST | `/api/apps/{name}/iterate` | Send follow-up prompt to iterate on app | Yes |
+| DELETE | `/api/apps/{name}` | Delete app and its Swarm service | Yes |
 
 ### Task Generation Endpoints (.NET Backend)
 
@@ -1165,97 +1353,25 @@ Brief description of what this PR does.
 |--------|----------|-------------|---------------|
 | POST | `/api/webhooks/github` | Receive GitHub events | GitHub signature |
 
+### Deep Agents Sidecar Endpoints (Internal)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/generate` | Start or resume a build |
+| GET | `/status/{app_name}` | Build/run status |
+| POST | `/scale/{app_name}` | Set replicas (wake or idle) |
+| GET | `/health` | Health check |
+
 ### MCP Tool Endpoints (Internal Service-to-Service Only)
 
-These endpoints are exposed by the MCP server and called by the .NET backend when Gemini requests tool execution:
-
-| Method | Endpoint | Description | Parameters | Returns |
-|--------|----------|-------------|------------|---------|
-| POST | `/mcp/tools/create-issue` | Create GitHub issue | `title, body, assignee, labels[], milestone` | `{issue_number, url}` |
-| POST | `/mcp/tools/add-comment` | Post comment on issue/PR | `issue_number, comment` | `{comment_id, url}` |
-| POST | `/mcp/tools/get-pr-diff` | Get PR file changes | `pr_number` | `{files[], changes}` |
-| POST | `/mcp/tools/update-labels` | Add/remove issue labels | `issue_number, labels[]` | `{updated_labels[]}` |
-| POST | `/mcp/tools/close-issue` | Close GitHub issue | `issue_number, comment` | `{closed_at}` |
-| GET | `/mcp/health` | Health check | None | `{status: "healthy"}` |
-
-**Authentication**: Service-to-service token in `X-Service-Token` header
-
-### Request/Response Examples
-
-**POST `/api/auth/login`**:
-```json
-Request:
-{
-  "email": "student@example.com",
-  "password": "SecurePass123!"
-}
-
-Response (200):
-{
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "expiresIn": 3600,
-  "refreshToken": "550e8400-e29b-41d4-a716-446655440000"
-}
-```
-
-**GET `/api/students/me/progress`**:
-```json
-Response (200):
-{
-  "studentId": "123e4567-e89b-12d3-a456-426614174000",
-  "currentModule": {
-    "id": "789e4567-e89b-12d3-a456-426614174111",
-    "name": ".NET Fundamentals",
-    "order": 2
-  },
-  "level": "intermediate",
-  "tasksCompleted": 15,
-  "totalTasksInModule": 25,
-  "progressPercentage": 60.0,
-  "nextTask": {
-    "issueNumber": 42,
-    "title": "Implement repository pattern",
-    "url": "https://github.com/org/repo/issues/42"
-  }
-}
-```
-
-**POST `/api/tasks/generate`**:
-```json
-Request:
-{
-  "studentId": "123e4567-e89b-12d3-a456-426614174000"
-}
-
-Response (201):
-{
-  "taskId": "456e4567-e89b-12d3-a456-426614174222",
-  "githubIssueNumber": 42,
-  "githubIssueUrl": "https://github.com/org/repo/issues/42",
-  "title": "Implement repository pattern for Student entity",
-  "difficulty": "intermediate",
-  "module": ".NET Fundamentals"
-}
-```
-
-**POST `/mcp/tools/create-issue` (MCP Server)**:
-```json
-Request:
-{
-  "title": "Implement repository pattern for Student entity",
-  "body": "## Objective\nCreate a repository...",
-  "assignee": "student123",
-  "labels": ["module:dotnet-fundamentals", "difficulty:intermediate"],
-  "milestone": ".NET Fundamentals"
-}
-
-Response (201):
-{
-  "issue_number": 42,
-  "url": "https://github.com/org/repo/issues/42",
-  "created_at": "2026-04-12T10:30:00Z"
-}
-```
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/mcp/tools/create-issue` | Create GitHub issue |
+| POST | `/mcp/tools/add-comment` | Post comment on issue/PR |
+| POST | `/mcp/tools/get-pr-diff` | Get PR file changes |
+| POST | `/mcp/tools/update-labels` | Add/remove issue labels |
+| POST | `/mcp/tools/close-issue` | Close GitHub issue |
+| GET | `/mcp/health` | Health check |
 
 ---
 
@@ -1267,54 +1383,38 @@ Response (201):
 |----------|-----------|---------|---------|
 | **Backend Core** | ASP.NET Core | 8.0 | Web API framework |
 | | C# | 12 | Primary language |
-| | .NET SDK | 8.0.x | Runtime and compilation |
-| **Backend Auth** | Spring Boot | 3.x | Auth service framework |
-| | Java | 21 | Auth service language |
-| | Spring Security | 6.x | JWT validation |
+| **Identity** | Keycloak | 24.x | OIDC identity provider — login, JWT issuance, user management |
 | **MCP Server** | ASP.NET Core | 8.0 | MCP service framework |
 | | Octokit.NET | 9.x | GitHub API client |
-| | C# | 12 | MCP service language |
+| **Deep Agents Sidecar** | Python | 3.11 | Sidecar runtime |
+| | FastAPI | 0.111.x | Sidecar HTTP layer |
+| | LangGraph | 0.2.x | Agent harness (Deep Agents) |
+| | docker-py | 7.x | Swarm API client |
 | **Frontend** | Next.js | 14 | React framework (App Router) |
 | | TypeScript | 5.x | Type-safe JavaScript |
 | | React | 18 | UI library |
 | | TailwindCSS | 3.x | Utility-first CSS |
 | | Monaco Editor | 0.45.x | In-browser code editor |
-| **Database** | PostgreSQL | 16 | Relational database |
+| | next-auth | 5.x | Keycloak OIDC integration |
+| **Database** | PostgreSQL | 16 | Relational DB + checkpoint state + Keycloak DB |
 | | EF Core | 8.0 | ORM for .NET |
-| | Spring Data JPA | 3.x | ORM for Java |
-| **AI & ML** | Google Gemini | 2.5 Flash | LLM for task generation & review |
-| | Gemini SDK | 1.x | .NET client library |
+| **AI & ML** | Google Gemini | 2.5 Flash | Task generation and code review |
+| | Deep Agents / LangGraph | 0.2.x | App generation tool loop |
 | | text-embedding-004 | - | Embedding model |
 | **Vector Store** | Qdrant | 1.7.x | Vector database for RAG |
-| | (Alternative) pgvector | 0.5.x | PostgreSQL extension |
 | **GitHub Integration** | Octokit.NET | 9.x | GitHub API client (MCP server) |
 | | GitHub App | - | Authentication & webhooks |
 | | GitHub Actions | - | CI/CD platform |
+| **Compute** | Docker Swarm | 24.x | Container orchestration for generated apps |
+| | Docker | 24.x | Image builds |
+| **Proxy & TLS** | Traefik | v3.0 | Reverse proxy, auto-discovery, Let's Encrypt |
 | **Testing** | xUnit | 2.6.x | .NET unit testing |
-| | Testcontainers | 3.7.x | Integration testing (Docker) |
-| | JUnit | 5.x | Java unit testing |
+| | Testcontainers | 3.7.x | Integration testing |
 | | Jest | 29.x | Frontend testing |
-| **DevOps** | Docker | 24.x | Containerization |
-| | Docker Compose | 2.x | Multi-container orchestration |
-| | GitHub Actions | - | CI/CD workflows |
+| | pytest | 8.x | Python sidecar testing |
 | **Observability** | Serilog | 3.x | Structured logging (.NET) |
-| | Logback | 1.4.x | Logging (Java) |
-| | (Future) OpenTelemetry | 1.x | Distributed tracing |
-| **Security** | JWT | - | Token-based auth |
-| | bcrypt | - | Password hashing |
-| | HTTPS/TLS | 1.3 | Transport security |
-
-### Development Tools
-
-| Tool | Purpose |
-|------|---------|
-| Visual Studio 2022 / Rider | .NET IDE |
-| IntelliJ IDEA | Java IDE |
-| VS Code | Frontend development |
-| Postman / Insomnia | API testing |
-| pgAdmin | PostgreSQL management |
-| Git | Version control |
-| Docker Desktop | Local containerization |
+| **Security** | JWT (RS256) | - | Token-based auth (issued by Keycloak) |
+| | HTTPS/TLS | 1.3 | Transport security (managed by Traefik) |
 
 ---
 
@@ -1324,150 +1424,69 @@ Response (201):
 
 | Principle | Rule | Enforcement |
 |-----------|------|-------------|
-| **Single Responsibility Principle (SRP)** | Each class has **one reason to change**. Controllers handle HTTP only. Services handle business logic only. Repositories handle data access only. MCP server handles GitHub operations only. | Code review checklist: "Does this class do more than one thing?" If yes, reject PR. |
-| **Open/Closed Principle (OCP)** | New features added via **new implementations** of existing interfaces. Never modify existing classes to add behavior. | No changes to existing service classes. Only add new classes or extend via inheritance/composition. |
-| **Liskov Substitution Principle (LSP)** | All interface implementations **honor the full contract**. No `NotImplementedException`. No narrowed contracts in derived classes. | Static analysis: ban `NotImplementedException`. Code review: verify all interface methods implemented. |
-| **Interface Segregation Principle (ISP)** | No god interfaces. Split into **role-specific interfaces**. `IStudentProgressService` and `IStudentTaskService` are separate. `IGeminiClient` and `IMcpClient` are separate. | Code review: reject interfaces with >5 methods. Require split into cohesive groups. |
-| **Dependency Inversion Principle (DIP)** | Application layer has **zero references** to Infrastructure. All dependencies injected via **constructor injection**. No service locator. No static access. MCP server accessed via `IMcpClient` interface. | Build-time check: Application.csproj cannot reference Infrastructure.csproj. All services registered in `DependencyInjection.cs`. |
+| **SRP** | Controllers handle HTTP only. Services handle business logic only. Repositories handle data access only. MCP server handles GitHub operations only. Sidecar handles app generation only. | Code review: "Does this class do more than one thing?" — reject if yes. |
+| **OCP** | New features added via new implementations of existing interfaces. Never modify existing classes to add behavior. | No changes to existing service classes; only add or extend. |
+| **LSP** | All interface implementations honor the full contract. No `NotImplementedException`. | Static analysis bans `NotImplementedException`; code review verifies all methods implemented. |
+| **ISP** | No god interfaces. `IDeepAgentsClient`, `IMcpClient`, `IGeminiClient` are separate. | Reject interfaces with >5 methods; require cohesive splits. |
+| **DIP** | Application layer has zero references to Infrastructure. All dependencies injected via constructor. MCP server accessed via `IMcpClient`. Sidecar accessed via `IDeepAgentsClient`. | Build-time check: Application.csproj cannot reference Infrastructure.csproj. |
 
 ### Code Examples
 
-#### ✅ GOOD: SRP Compliant (with MCP separation)
-
-```csharp
-// Controller: HTTP handling only
-public class StudentsController : ControllerBase
-{
-    private readonly IStudentProgressService _progressService;
-
-    public StudentsController(IStudentProgressService progressService)
-    {
-        _progressService = progressService;
-    }
-
-    [HttpGet("me/progress")]
-    public async Task<IActionResult> GetProgress()
-    {
-        var studentId = User.GetStudentId();
-        var progress = await _progressService.GetProgressAsync(studentId);
-        return Ok(progress);
-    }
-}
-
-// Service: Business logic only (delegates GitHub ops to MCP)
-public class TaskGenerationService : ITaskGenerationService
-{
-    private readonly IStudentRepository _studentRepo;
-    private readonly IGeminiClient _geminiClient;
-    private readonly IMcpClient _mcpClient; // MCP abstraction
-
-    public async Task<TaskDto> GenerateTaskAsync(Guid studentId)
-    {
-        var student = await _studentRepo.GetByIdAsync(studentId);
-
-        // Gemini generates task content
-        var taskContent = await _geminiClient.GenerateAsync(student);
-
-        // MCP creates GitHub issue
-        var issue = await _mcpClient.CreateIssueAsync(taskContent);
-
-        return TaskDto.FromIssue(issue);
-    }
-}
-
-// MCP Client: Abstracts GitHub operations
-public interface IMcpClient
-{
-    Task<IssueResponse> CreateIssueAsync(TaskContent content);
-    Task AddCommentAsync(int issueNumber, string comment);
-}
-
-// Infrastructure: Implements MCP client (calls MCP server)
-public class McpClient : IMcpClient
-{
-    private readonly HttpClient _httpClient;
-
-    public async Task<IssueResponse> CreateIssueAsync(TaskContent content)
-    {
-        var response = await _httpClient.PostAsJsonAsync(
-            "/mcp/tools/create-issue", content);
-        return await response.Content.ReadFromJsonAsync<IssueResponse>();
-    }
-}
-```
-
-#### ❌ BAD: SRP Violation
-
-```csharp
-// Service doing both business logic AND GitHub operations
-public class TaskGenerationService
-{
-    private readonly GitHubClient _githubClient; // ❌ Direct GitHub access
-
-    public async Task<TaskDto> GenerateTaskAsync(Guid studentId)
-    {
-        // ❌ Business logic + GitHub API calls mixed
-        var student = await GetStudentAsync(studentId);
-        var taskContent = await GenerateContentAsync(student);
-
-        // ❌ GitHub operations in business service
-        var issue = await _githubClient.Issue.Create(
-            "owner", "repo", new NewIssue(taskContent.Title)
-            {
-                Body = taskContent.Body,
-                Assignees = { student.GitHubUsername }
-            });
-
-        return TaskDto.FromIssue(issue);
-    }
-}
-```
-
-#### ✅ GOOD: DIP Compliant
+#### ✅ GOOD: App generation via IDeepAgentsClient
 
 ```csharp
 // Application layer: depends on abstraction
-public interface IMcpClient
+public class AppGenerationService : IAppGenerationService
 {
-    Task<IssueResponse> CreateIssueAsync(TaskContent content);
-}
+    private readonly IDeepAgentsClient _deepAgentsClient;
+    private readonly IAppRepository _appRepo;
 
-public class TaskGenerationService
-{
-    private readonly IMcpClient _mcpClient; // Abstraction
-
-    public TaskGenerationService(IMcpClient mcpClient)
+    public AppGenerationService(IDeepAgentsClient deepAgentsClient, IAppRepository appRepo)
     {
-        _mcpClient = mcpClient;
+        _deepAgentsClient = deepAgentsClient;
+        _appRepo = appRepo;
+    }
+
+    public async Task<AppDto> GenerateAppAsync(GenerateAppCommand command)
+    {
+        var app = App.Create(command.UserId, command.Prompt, command.AppType);
+        await _appRepo.AddAsync(app);
+
+        var result = await _deepAgentsClient.GenerateAsync(app.Name, command.Prompt, command.AppType);
+
+        app.MarkDeployed(result.Url);
+        await _appRepo.UpdateAsync(app);
+
+        return AppDto.From(app);
     }
 }
 
-// Infrastructure layer: implements abstraction
-public class McpClient : IMcpClient
+// Infrastructure: implements the abstraction (calls sidecar over HTTP)
+public class DeepAgentsClient : IDeepAgentsClient
 {
     private readonly HttpClient _httpClient;
-    private readonly IConfiguration _config;
 
-    public async Task<IssueResponse> CreateIssueAsync(TaskContent content)
+    public async Task<GenerateResult> GenerateAsync(string appName, string prompt, string appType)
     {
-        var mcpUrl = _config["MCP_SERVER_URL"];
-        var response = await _httpClient.PostAsJsonAsync(
-            $"{mcpUrl}/mcp/tools/create-issue", content);
-        return await response.Content.ReadFromJsonAsync<IssueResponse>();
+        var response = await _httpClient.PostAsJsonAsync("/generate",
+            new { app_name = appName, prompt, app_type = appType });
+        return await response.Content.ReadFromJsonAsync<GenerateResult>();
     }
 }
-
-// Startup: wire dependencies
-services.AddScoped<IMcpClient, McpClient>();
 ```
 
-### Automated Enforcement
+#### ❌ BAD: Sidecar logic in the controller
 
-- **Roslyn Analyzers**: Custom rules to detect SRP/DIP violations
-- **Architecture Tests**: NuGet package `NetArchTest.Rules` to enforce layer dependencies
-- **Pre-commit Hooks**: Run architecture tests before allowing commit
-- **CI Pipeline**: Fail build if architecture tests fail
-- **MCP Service Isolation**: Static analysis ensures .NET backend never references Octokit directly
+```csharp
+// ❌ Controller calling docker directly instead of going through the service layer
+[HttpPost("apps/generate")]
+public async Task<IActionResult> Generate(GenerateAppRequest request)
+{
+    var client = new DockerClient(); // ❌ infrastructure in controller
+    client.Services.Create(...);    // ❌ business logic in controller
+    return Ok();
+}
+```
 
 ---
 
@@ -1475,88 +1494,72 @@ services.AddScoped<IMcpClient, McpClient>();
 
 ### Security Layers
 
-#### 1. Authentication & Authorization
+#### 1. Authentication & Authorization (Keycloak)
 
-- **JWT Tokens**: Issued by Java Auth Service, validated by .NET backend
-- **Token Claims**: `sub` (user ID), `email`, `role` (student/maintainer), `exp` (expiration)
-- **Token Storage**: Frontend stores JWT in `httpOnly` cookie (XSS protection)
-- **Token Validation**: ASP.NET Core JWT middleware validates signature, expiry, audience
-- **Role-Based Access**: Maintainer endpoints require `role: maintainer` claim
+- **OIDC flow**: Authorization Code + PKCE; no implicit flow, no resource owner password grant
+- **Token type**: RS256-signed JWTs; .NET backend validates via Keycloak's JWKS endpoint — no shared secret, no calls to Keycloak on every request
+- **Token claims**: `sub` (Keycloak user ID), `email`, `realm_access.roles` (student/maintainer), `github_username` (custom claim via protocol mapper)
+- **Token storage**: `next-auth` stores tokens server-side in an encrypted session cookie — access tokens never written to `localStorage`
+- **Role enforcement**: `[Authorize(Roles = "maintainer")]` on protected endpoints; ASP.NET Core JWT middleware maps Keycloak realm roles automatically
+- **Session revocation**: Keycloak admin API can revoke sessions; refresh tokens honor the revocation on next use
 
 #### 2. GitHub App Security
 
-- **App Token vs PAT**: Uses GitHub App installation token (scoped, revocable) instead of personal access token
-- **Minimum Permissions**: Issues (R/W), Pull Requests (R/W), Contents (R), Webhooks (R)
-- **Token Storage**: Environment variable `GITHUB_APP_PRIVATE_KEY` in **MCP server only** (never in .NET backend)
-- **Webhook Validation**: GitHub signature verification using `HMAC-SHA256`
-- **Token Isolation**: GitHub App token only accessible in MCP server, not exposed to other services
+- **App Token vs PAT**: Uses GitHub App installation token (scoped, revocable)
+- **Token Storage**: Environment variable `GITHUB_APP_PRIVATE_KEY` in **MCP server only**
+- **Webhook Validation**: GitHub signature verification via `HMAC-SHA256`
 
 #### 3. MCP Server Security
 
-- **Internal Service Only**: Not publicly routable (private network/VPN only)
-- **Service-to-Service Auth**: Shared secret token in `X-Service-Token` header
-- **Request Validation**: MCP server validates requests originate from trusted .NET backend
-- **Rate Limiting**: 100 requests/minute per service to prevent abuse
+- **Internal Service Only**: Not publicly routable; behind Traefik with no public label
+- **Service-to-Service Auth**: Shared secret in `X-Service-Token` header
 - **Audit Logging**: All GitHub operations logged with trace ID
-- **No Public Endpoints**: MCP tools only callable by authenticated backend services
 
-#### 4. AI Security (Gemini)
+#### 4. Deep Agents Sidecar Security
 
-- **Zero Secret Exposure**: Gemini never receives API keys, tokens, or connection strings
-- **Tool Execution Boundary**: All tool calls executed in MCP server, not by Gemini
-- **Prompt Injection Defense**: User input sanitized before sending to Gemini
-- **Rate Limiting**: 10 requests/minute per student, 100 requests/minute per maintainer
-- **Audit Logging**: Every Gemini call logged with trace ID, input/output
+- **Internal Service Only**: Not publicly routable; no Traefik label
+- **Workspace Jailing**: Filesystem backend scoped to `/app/workspace/user-generated/{appName}` — agent tools cannot traverse outside it
+- **Resource Limits in Code**: CPU/memory caps set in `docker_run_tool` and the Swarm service spec, not in the prompt
+- **Placement Constraints**: Build workloads constrained to `node.labels.role==build-worker` — generated apps never land on the traffic node
+- **No Docker Socket Mount**: Sidecar talks to the Swarm manager API over TCP/TLS, not via a mounted `/var/run/docker.sock`
+- **`interrupt_on` by `app_type`**: Sandbox apps pause before every shell execution; project apps pause before edits to an already-deployed app
 
-#### 5. Database Security
+#### 5. Traefik Security
 
-- **Connection Strings**: Stored in environment variables, never in code
+- **Single Docker socket mount**: Traefik alone mounts `/var/run/docker.sock:ro` on the manager node for service-label discovery — no other service does this
+- **TLS everywhere**: All public routes go through Traefik's Let's Encrypt resolver; HTTP is redirected to HTTPS
+- **Internal routes unlabelled**: MCP server, Deep Agents sidecar, and the Traefik dashboard (without auth middleware) have no `traefik.enable=true` label — they are not publicly routable
+
+#### 6. AI Security
+
+- **Zero Secret Exposure**: Neither Gemini nor Deep Agents receive API keys, tokens, or connection strings
+- **Prompt Injection Defense**: User input sanitized before sending to either AI system
+- **Rate Limiting**: Per-user limits on both task generation and app generation endpoints
+- **Audit Logging**: Every AI tool call logged with trace ID, input/output
+
+#### 7. Database Security
+
+- **Connection Strings**: Environment variables, never in code
 - **Parameterized Queries**: EF Core prevents SQL injection
-- **Least Privilege**: Database user has only required permissions (no DROP, TRUNCATE)
-- **Encryption**: TLS for connections, encrypted backups
-
-#### 6. Branch Protection
-
-- **Protected Branches**: `main` and `develop` cannot be directly pushed
-- **Required Checks**: CI must pass before merge
-- **Required Reviews**: 1 maintainer approval required
-- **No Force Push**: Prevents history rewriting on protected branches
-
-#### 7. Secrets Management
-
-- **Environment Variables**: All secrets in `.env` files (gitignored)
-- **GitHub Secrets**: CI/CD secrets stored in GitHub Actions secrets
-- **No Hardcoded Secrets**: Static analysis rejects commits with potential secrets
-- **Secret Rotation**: GitHub App tokens rotated every 90 days
-- **Service-Specific Secrets**: Each service only has access to its required secrets
-
-### Security Checklist for PRs
-
-- [ ] No hardcoded credentials in code
-- [ ] All user input validated and sanitized
-- [ ] Parameterized database queries (no string concatenation)
-- [ ] JWT validated via middleware (no manual decoding)
-- [ ] API endpoints have authorization checks
-- [ ] Secrets loaded from environment variables
-- [ ] No sensitive data in logs
-- [ ] HTTPS enforced for all external communication
-- [ ] MCP server not exposed publicly
-- [ ] Service-to-service auth tokens validated
+- **Least Privilege**: DB user has only required permissions
+- **Keycloak DB isolated**: Keycloak uses its own database instance (`keycloak` DB); the platform's main DB user has no access to it
 
 ### Threat Model
 
 | Threat | Mitigation |
 |--------|------------|
-| **XSS Attack** | Frontend sanitizes all user input, `httpOnly` cookies |
-| **CSRF Attack** | SameSite cookies, CSRF tokens on state-changing endpoints |
+| **XSS Attack** | `next-auth` server-side sessions; no tokens in `localStorage` |
+| **CSRF Attack** | SameSite cookies; CSRF tokens on state-changing endpoints |
 | **SQL Injection** | Parameterized queries via EF Core |
-| **Prompt Injection** | Sanitize user input before sending to Gemini, validate tool call responses |
-| **Token Theft** | Short-lived JWTs (1 hour), refresh tokens rotated |
-| **Unauthorized PR Merge** | Branch protection enforces CI + approval |
-| **Secret Exposure** | Static analysis rejects commits with secrets, `.env` gitignored |
-| **DoS via AI Abuse** | Rate limiting on AI endpoints, request queuing |
-| **Unauthorized GitHub Access** | GitHub App token isolated in MCP server, service-to-service auth |
-| **MCP Server Compromise** | Internal network only, no public routes, service auth required |
+| **Prompt Injection** | Sanitize input before AI, validate tool call responses |
+| **Workspace Escape** | Filesystem backend jailed per app; sidecar cannot traverse outside |
+| **Resource Exhaustion** | Swarm resource limits in code + concurrency semaphore on sidecar |
+| **Docker Socket Abuse** | Only Traefik mounts the socket (read-only); sidecar uses Swarm TCP/TLS only |
+| **Token Theft** | Short-lived JWTs; server-side session storage; Keycloak revocation |
+| **Unauthorized GitHub Access** | GitHub App token isolated in MCP server |
+| **MCP Server Compromise** | Internal network only; no Traefik label; service auth required |
+| **DoS via AI Abuse** | Rate limiting + build queue cap on sidecar |
+| **Expired SSL certs** | Traefik auto-renews Let's Encrypt certs before expiry |
 
 ---
 
@@ -1564,66 +1567,32 @@ services.AddScoped<IMcpClient, McpClient>();
 
 ### Getting Started
 
-1. **Fork not required**: All work happens on branches within the main repository
-2. **Claim an issue**: Comment "I'd like to work on this" on an open issue
-3. **Get assigned**: Maintainer assigns the issue to you
-4. **Create branch**: `git checkout -b feature/issue-{number}-{description}`
-5. **Write code + tests**: Follow SOLID principles, add unit tests
-6. **Commit with conventional commits**: `feat: add repository pattern #42`
-7. **Push and open PR**: Title: `feat: implement feature #42`, Body: `Closes #42`
-8. **Wait for CI**: GitHub Actions runs tests and AI review
-9. **Address feedback**: Make requested changes, push updates
-10. **Merge**: Maintainer approves and merges to `develop`
-11. **Get next task**: AI automatically assigns your next issue within 2 minutes
+1. **Claim an issue**: Comment on an open issue
+2. **Create branch**: `git checkout -b feature/issue-{number}-{description}`
+3. **Write code + tests**: Follow SOLID principles, add unit tests
+4. **Commit**: `feat: add repository pattern #42`
+5. **Open PR** and wait for CI and AI review
+6. **Address feedback**, get maintainer approval
+7. **Merge**: Squash to `develop`; AI assigns next task within 2 minutes
 
 ### Code Standards
 
-- **Language**: C# 12 for backend/MCP, Java 21 for auth, TypeScript for frontend
-- **Formatting**: Use `.editorconfig` (auto-format on save)
-- **Naming**: PascalCase for classes/methods (C#), camelCase for variables
-- **Comments**: XML docs for public APIs, inline comments for complex logic
+- **Languages**: C# 12 (backend/MCP), TypeScript (frontend), Python 3.11 (sidecar)
 - **Tests**: Every new feature requires unit tests (minimum 80% coverage)
-- **SOLID**: Strictly enforced (see SOLID Principles section)
-- **MCP Integration**: Never call GitHub API directly; always use MCP client
-
-### PR Review Process
-
-1. **Automated Checks** (2-5 minutes):
-   - Build passes (Backend, MCP, Auth, Frontend)
-   - All tests pass
-   - Code coverage ≥80%
-   - No linting errors
-
-2. **AI Review** (5-10 minutes):
-   - Gemini analyzes diff via MCP server
-   - Posts feedback on code quality, potential bugs, SOLID violations
-
-3. **Human Review** (24-48 hours):
-   - Maintainer reviews code and AI feedback
-   - Requests changes or approves
-
-4. **Merge** (immediate after approval):
-   - Squash and merge to `develop`
-   - Issue auto-closed
-   - Next task auto-assigned
-
-### What Makes a Good PR
-
-- **Small and focused**: Changes one thing, < 400 lines
-- **Well-tested**: Unit tests for new code, integration tests if needed
-- **Descriptive**: Clear title and body explaining what and why
-- **SOLID-compliant**: No violations of architectural rules
-- **Documented**: XML docs for new public methods
-- **MCP-aware**: GitHub operations delegated to MCP service
+- **SOLID**: Strictly enforced
+- **MCP Integration**: Never call GitHub API directly; always use `IMcpClient`
+- **App Generation**: Never call Docker/Swarm directly from .NET; always use `IDeepAgentsClient`
+- **Auth**: Never implement custom token issuance or validation logic — use Keycloak OIDC and the ASP.NET Core JWT middleware
 
 ### What to Avoid
 
-- **Large PRs**: Split into multiple smaller PRs if > 400 lines
-- **Unrelated changes**: One PR per issue
-- **Missing tests**: No PR without tests for new code
-- **Skipping CI**: Never merge if CI fails
-- **Force pushes**: Only maintainers can force push
-- **Direct GitHub API calls**: Always use MCP client interface
+- Large PRs (>400 lines) — split into smaller PRs
+- Unrelated changes — one PR per issue
+- Missing tests — no PR without tests for new code
+- Direct GitHub API calls — always use MCP client
+- Direct Swarm/Docker calls from .NET — always use `IDeepAgentsClient`
+- Mounted Docker socket (`/var/run/docker.sock`) — Traefik already holds it; the sidecar uses Swarm TCP/TLS
+- Custom JWT issuance or parsing — Keycloak handles this; the .NET backend only validates
 
 ---
 
@@ -1632,12 +1601,16 @@ services.AddScoped<IMcpClient, McpClient>();
 ### .NET Backend (`src/backend/Api/.env`)
 
 ```bash
-# Google Gemini AI
+# Google Gemini AI (task generation)
 GEMINI_API_KEY=AIzaSyXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 
 # MCP Server Connection
 MCP_SERVER_URL=http://localhost:5001
 SERVICE_AUTH_TOKEN=shared-secret-with-mcp-server
+
+# Deep Agents Sidecar Connection
+DEEP_AGENTS_SIDECAR_URL=http://localhost:8001
+SIDECAR_AUTH_TOKEN=shared-secret-with-sidecar
 
 # Database
 DB_CONNECTION_STRING=Host=localhost;Port=5432;Database=ailearning;Username=postgres;Password=yourpassword
@@ -1646,115 +1619,140 @@ DB_CONNECTION_STRING=Host=localhost;Port=5432;Database=ailearning;Username=postg
 VECTOR_STORE_URL=http://localhost:6333
 VECTOR_STORE_API_KEY=optional-api-key
 
-# JWT Validation (points to Java Auth Service)
-JWT_AUTHORITY=http://localhost:8080
-JWT_AUDIENCE=ai-learning-platform-api
+# Keycloak OIDC validation
+KEYCLOAK_AUTHORITY=https://auth.yourdomain.com/realms/ai-learning-platform
+KEYCLOAK_AUDIENCE=dotnet-backend
+
+# Rate Limiting
+RATE_LIMIT_STUDENT_TASKS=10       # task gen requests per minute
+RATE_LIMIT_STUDENT_APPS=5         # app gen requests per minute
+RATE_LIMIT_MAINTAINER=100
 
 # Logging
 LOG_LEVEL=Information
 SERILOG_MINIMUM_LEVEL=Information
+```
 
-# Rate Limiting
-RATE_LIMIT_STUDENT=10  # requests per minute
-RATE_LIMIT_MAINTAINER=100
+### Keycloak (`keycloak/.env`)
+
+```bash
+# Database
+KC_DB=postgres
+KC_DB_URL=jdbc:postgresql://localhost:5432/keycloak
+KC_DB_USERNAME=keycloak_user
+KC_DB_PASSWORD=yourpassword
+
+# Admin credentials (change immediately after first boot)
+KEYCLOAK_ADMIN=admin
+KEYCLOAK_ADMIN_PASSWORD=change-me-in-production
+
+# Hostname (Traefik terminates TLS; Keycloak sees HTTP internally)
+KC_HOSTNAME=auth.yourdomain.com
+KC_HTTP_ENABLED=true
+KC_PROXY=edge
+
+# Realm import (pre-configured realm JSON checked into repo)
+KC_IMPORT=/opt/keycloak/data/import/ai-learning-platform-realm.json
+```
+
+### Deep Agents Sidecar (`sidecar/.env`)
+
+```bash
+# AI Model (model-agnostic — swap provider here, no code changes)
+DEEP_AGENTS_MODEL=anthropic:claude-sonnet-4-6
+ANTHROPIC_API_KEY=sk-ant-XXXXXXXXXXXX
+
+# Docker Swarm Manager
+SWARM_MANAGER_URL=tcp://<MANAGER_IP>:2377
+SWARM_TLS_CA=/certs/ca.pem
+SWARM_TLS_CERT=/certs/cert.pem
+SWARM_TLS_KEY=/certs/key.pem
+
+# App subdomain base
+APP_BASE_DOMAIN=yourdomain.com
+
+# Workspace
+WORKSPACE_ROOT=/app/workspace/user-generated
+
+# Postgres (checkpoint state)
+POSTGRES_URL=postgresql://postgres:yourpassword@localhost:5432/ailearning
+
+# Service auth (validates requests from .NET backend)
+SIDECAR_AUTH_TOKEN=shared-secret-with-sidecar
+
+# Concurrency cap (max parallel builds)
+MAX_CONCURRENT_BUILDS=5
+
+# Server
+SIDECAR_PORT=8001
 ```
 
 ### MCP Server (`src/mcp/.env`)
 
 ```bash
-# GitHub App Configuration
 GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nMIIE...
 GITHUB_APP_INSTALLATION_ID=78901234
 GITHUB_REPO_OWNER=your-org
 GITHUB_REPO_NAME=ai-learning-platform
-
-# Service Authentication
 SERVICE_AUTH_TOKEN=shared-secret-with-dotnet-backend
-
-# Server Configuration
 MCP_PORT=5001
-MCP_BIND_ADDRESS=127.0.0.1  # Internal only, not 0.0.0.0
-
-# Database (for audit logging only)
+MCP_BIND_ADDRESS=127.0.0.1
 DB_CONNECTION_STRING=Host=localhost;Port=5432;Database=ailearning;Username=postgres;Password=yourpassword
-
-# Rate Limiting
-RATE_LIMIT_PER_SERVICE=100  # requests per minute
-
-# Logging
+RATE_LIMIT_PER_SERVICE=100
 LOG_LEVEL=Information
-SERILOG_MINIMUM_LEVEL=Information
-```
-
-### Java Auth Service (`src/auth/.env`)
-
-```bash
-# Database
-DB_CONNECTION_STRING=jdbc:postgresql://localhost:5432/ailearning_auth
-DB_USERNAME=postgres
-DB_PASSWORD=yourpassword
-
-# JWT Configuration
-JWT_SECRET=your-256-bit-secret-key-change-in-production
-JWT_EXPIRY_MINUTES=60
-JWT_REFRESH_EXPIRY_DAYS=30
-
-# Server
-SERVER_PORT=8080
-SERVER_ADDRESS=0.0.0.0
-
-# Logging
-LOGGING_LEVEL_ROOT=INFO
-LOGGING_LEVEL_COM_YOURORG=DEBUG
 ```
 
 ### Next.js Frontend (`src/frontend/.env.local`)
 
 ```bash
-# API Endpoints
-NEXT_PUBLIC_API_URL=http://localhost:5000
-NEXT_PUBLIC_AUTH_URL=http://localhost:8080
-
-# GitHub Repository (for UI links)
+NEXT_PUBLIC_API_URL=https://yourdomain.com
+NEXT_PUBLIC_APP_BASE_DOMAIN=yourdomain.com
 NEXT_PUBLIC_GITHUB_REPO=https://github.com/your-org/ai-learning-platform
-
-# Feature Flags
 NEXT_PUBLIC_ENABLE_MONACO_EDITOR=true
 NEXT_PUBLIC_ENABLE_AI_CHAT=true
+NEXT_PUBLIC_ENABLE_APP_GENERATION=true
 
-# Analytics (optional)
-NEXT_PUBLIC_GA_TRACKING_ID=G-XXXXXXXXXX
+# next-auth Keycloak provider (server-side only — not NEXT_PUBLIC_)
+AUTH_KEYCLOAK_ID=nextjs-frontend
+AUTH_KEYCLOAK_SECRET=client-secret-from-keycloak
+AUTH_KEYCLOAK_ISSUER=https://auth.yourdomain.com/realms/ai-learning-platform
+NEXTAUTH_SECRET=random-32-char-string
+NEXTAUTH_URL=https://yourdomain.com
 ```
 
 ### Docker Compose (`.env` in root)
 
 ```bash
-# Used by docker-compose.yml for all services
-
-# PostgreSQL
+# PostgreSQL (shared)
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=yourpassword
 POSTGRES_DB=ailearning
 
+# Keycloak DB
+KEYCLOAK_DB_USER=keycloak_user
+KEYCLOAK_DB_PASSWORD=yourpassword
+
 # Qdrant
 QDRANT_API_KEY=optional-key-for-production
 
-# Ports
+# Traefik
+TRAEFIK_ACME_EMAIL=admin@yourdomain.com
+TRAEFIK_DOMAIN=yourdomain.com
+
+# Ports (internal — Traefik handles external 80/443)
 DOTNET_PORT=5000
 MCP_PORT=5001
-AUTH_PORT=8080
-FRONTEND_PORT=3000
+SIDECAR_PORT=8001
+KEYCLOAK_PORT=8080
 POSTGRES_PORT=5432
 QDRANT_PORT=6333
 
-# Service Auth
+# Service auth
 SERVICE_AUTH_TOKEN=shared-secret-between-services
 ```
 
 ### GitHub Actions Secrets
-
-Configure these in GitHub repository settings → Secrets and variables → Actions:
 
 | Secret Name | Description |
 |-------------|-------------|
@@ -1763,18 +1761,8 @@ Configure these in GitHub repository settings → Secrets and variables → Acti
 | `SERVICE_AUTH_TOKEN` | Service-to-service authentication token |
 | `GEMINI_API_KEY` | Google Gemini API key |
 | `GITHUB_TOKEN` | Auto-provided by GitHub Actions |
-| `DOCKER_USERNAME` | Docker Hub username (for image push) |
+| `DOCKER_USERNAME` | Docker Hub username |
 | `DOCKER_PASSWORD` | Docker Hub token |
-
-### Security Notes
-
-- **Never commit `.env` files** (add to `.gitignore`)
-- **Rotate secrets regularly** (every 90 days minimum)
-- **Use strong secrets** (minimum 32 characters, random)
-- **Different secrets per environment** (dev, staging, production)
-- **Store production secrets in secure vault** (Azure Key Vault, AWS Secrets Manager)
-- **MCP server secrets isolated** (GitHub App token only in MCP, not in backend)
-- **Service auth token shared only** between .NET backend and MCP server
 
 ---
 
@@ -1784,180 +1772,128 @@ Configure these in GitHub repository settings → Secrets and variables → Acti
 ai-learning-platform/
 ├── .github/
 │   ├── workflows/
-│   │   ├── dotnet-backend.yml          # .NET CI pipeline
-│   │   ├── mcp-server.yml              # MCP server CI pipeline
-│   │   ├── auth-service.yml            # Java CI pipeline
-│   │   ├── frontend.yml                # Next.js CI pipeline
-│   │   ├── ai-code-review.yml          # AI review on PR opened
-│   │   └── next-task-assignment.yml    # Auto-assign on PR merged
-│   ├── ISSUE_TEMPLATE/
-│   │   └── learning-task.md            # Template for AI-generated issues
+│   │   ├── dotnet-backend.yml
+│   │   ├── mcp-server.yml
+│   │   ├── frontend.yml
+│   │   ├── sidecar.yml                   # Deep Agents sidecar CI
+│   │   ├── ai-code-review.yml
+│   │   └── next-task-assignment.yml
 │   └── PULL_REQUEST_TEMPLATE.md
+├── keycloak/
+│   └── realms/
+│       └── ai-learning-platform-realm.json  # Realm config (clients, roles, mappers)
+├── traefik/
+│   └── traefik.yml                        # Static config: entrypoints, providers, ACME
+├── sidecar/                               # Deep Agents Python service
+│   ├── main.py                            # FastAPI entrypoint
+│   ├── agent.py                           # LangGraph graph + tools
+│   ├── tools/
+│   │   ├── docker_tools.py               # docker_build / docker_run / docker_stop
+│   │   └── quota_tools.py                # check_user_quota, record_build
+│   ├── tests/
+│   └── requirements.txt
+├── swarm/
+│   ├── stack.yml                          # Swarm stack definition
+│   └── join-tokens.md                    # (gitignored) manager/worker tokens
 ├── src/
-│   ├── backend/                        # .NET Web API (Clean Architecture)
+│   ├── backend/                           # .NET Web API (Clean Architecture)
 │   │   ├── Api/
 │   │   │   ├── Controllers/
 │   │   │   │   ├── StudentsController.cs
 │   │   │   │   ├── TasksController.cs
+│   │   │   │   ├── AppsController.cs     # App generation endpoints
 │   │   │   │   ├── AiController.cs
 │   │   │   │   └── WebhooksController.cs
 │   │   │   ├── Middleware/
-│   │   │   │   ├── JwtValidationMiddleware.cs
-│   │   │   │   └── ExceptionHandlingMiddleware.cs
-│   │   │   ├── Program.cs
+│   │   │   ├── Program.cs                # Keycloak JWT validation wired here
 │   │   │   └── DependencyInjection.cs
 │   │   ├── Application/
-│   │   │   ├── Common/
-│   │   │   │   └── Interfaces/
-│   │   │   │       ├── IGeminiClient.cs
-│   │   │   │       ├── IMcpClient.cs         # MCP client interface
-│   │   │   │       └── IVectorStoreService.cs
+│   │   │   ├── Common/Interfaces/
+│   │   │   │   ├── IGeminiClient.cs
+│   │   │   │   ├── IMcpClient.cs
+│   │   │   │   ├── IDeepAgentsClient.cs  # Sidecar abstraction
+│   │   │   │   └── IVectorStoreService.cs
 │   │   │   ├── Students/
-│   │   │   │   ├── IStudentProgressService.cs
-│   │   │   │   └── StudentProgressService.cs
-│   │   │   └── Tasks/
-│   │   │       ├── ITaskGenerationService.cs
-│   │   │       └── TaskGenerationService.cs
+│   │   │   ├── Tasks/
+│   │   │   └── Apps/
+│   │   │       ├── IAppGenerationService.cs
+│   │   │       └── AppGenerationService.cs
 │   │   ├── Domain/
 │   │   │   ├── Entities/
-│   │   │   │   ├── Student.cs
+│   │   │   │   ├── Student.cs            # keycloak_user_id instead of local credentials
 │   │   │   │   ├── Module.cs
 │   │   │   │   ├── Task.cs
+│   │   │   │   ├── App.cs               # app_type, expires_at, last_active_at
 │   │   │   │   └── ProgressRecord.cs
-│   │   │   ├── ValueObjects/
-│   │   │   │   ├── GitHubUsername.cs
-│   │   │   │   └── TaskDifficulty.cs
 │   │   │   └── Events/
 │   │   │       ├── TaskCompletedEvent.cs
-│   │   │       └── ModuleAdvancedEvent.cs
+│   │   │       ├── AppDeployedEvent.cs
+│   │   │       └── AppScaledToZeroEvent.cs
 │   │   └── Infrastructure/
 │   │       ├── Persistence/
-│   │       │   ├── AppDbContext.cs
-│   │       │   ├── Repositories/
-│   │       │   └── Migrations/
 │   │       ├── AI/
 │   │       │   └── GeminiClient.cs
 │   │       ├── Mcp/
-│   │       │   └── McpClient.cs             # HTTP client for MCP server
+│   │       │   └── McpClient.cs
+│   │       ├── Sidecar/
+│   │       │   └── DeepAgentsClient.cs  # HTTP client for sidecar
 │   │       └── VectorStore/
-│   │           └── QdrantService.cs
-│   ├── mcp/                                # MCP Server (Separate Service)
-│   │   ├── Controllers/
-│   │   │   ├── McpToolsController.cs       # Tool endpoints
-│   │   │   └── HealthController.cs
-│   │   ├── Services/
-│   │   │   ├── GitHubService.cs            # Octokit.NET wrapper
-│   │   │   └── ToolExecutionService.cs     # Validates tool calls
-│   │   ├── Middleware/
-│   │   │   └── ServiceAuthMiddleware.cs    # Service-to-service auth
-│   │   ├── Models/
-│   │   │   ├── CreateIssueRequest.cs
-│   │   │   ├── IssueResponse.cs
-│   │   │   └── ToolCallRequest.cs
-│   │   ├── Program.cs
-│   │   └── DependencyInjection.cs
-│   ├── auth/                               # Java Auth Service
-│   │   ├── src/main/java/com/yourorg/auth/
-│   │   │   ├── controller/
-│   │   │   │   └── AuthController.java
-│   │   │   ├── service/
-│   │   │   │   └── AuthService.java
-│   │   │   ├── repository/
-│   │   │   │   └── UserRepository.java
-│   │   │   ├── model/
-│   │   │   │   └── User.java
-│   │   │   ├── security/
-│   │   │   │   └── JwtTokenProvider.java
-│   │   │   └── AuthServiceApplication.java
-│   │   └── pom.xml
-│   └── frontend/                           # Next.js App
-│       ├── app/
-│       │   ├── (auth)/
-│       │   │   ├── login/page.tsx
-│       │   │   └── register/page.tsx
-│       │   ├── dashboard/page.tsx
-│       │   ├── tasks/page.tsx
-│       │   ├── editor/page.tsx
-│       │   ├── chat/page.tsx
-│       │   └── layout.tsx
-│       ├── components/
-│       │   ├── ui/
-│       │   ├── Dashboard/
-│       │   ├── TaskList/
-│       │   ├── CodeEditor/
-│       │   └── AiChat/
-│       ├── lib/
-│       │   ├── api.ts
-│       │   └── auth.ts
-│       └── package.json
+│   ├── mcp/                               # MCP Server (GitHub ops)
+│   └── frontend/                          # Next.js App
+│       └── app/
+│           ├── api/auth/[...nextauth]/    # next-auth Keycloak handler
+│           ├── apps/
+│           │   ├── page.tsx              # User's apps list
+│           │   ├── new/page.tsx          # App generation prompt
+│           │   └── [appName]/page.tsx    # Project app iteration
+│           ├── dashboard/page.tsx
+│           ├── tasks/page.tsx
+│           └── ...
+├── apps/
+│   └── user-generated/                   # Deep Agents' workspace root (jailed per-app)
 ├── tests/
 │   ├── backend/
-│   │   ├── Unit/
-│   │   │   ├── Services/
-│   │   │   └── Domain/
-│   │   └── Integration/
-│   │       ├── Api/
-│   │       └── Infrastructure/
-│   ├── mcp/
-│   │   ├── Unit/
-│   │   │   └── Services/
-│   │   └── Integration/
-│   │       └── Controllers/
-│   └── auth/
-│       └── src/test/java/
-├── docs/
-│   ├── TECHNICAL.md                        # This document
-│   ├── CONTRIBUTING.md
-│   ├── API.md
-│   └── architecture/
-│       ├── diagrams/
-│       └── decisions/                      # ADRs (Architecture Decision Records)
-├── docker-compose.yml                      # Production compose
-├── docker-compose.dev.yml                  # Development compose
+│   └── mcp/
+├── docker-compose.yml                    # Traffic-node services: .NET API, Traefik, Keycloak, Sidecar
+├── docker-compose.dev.yml
 ├── .gitignore
 ├── .editorconfig
-├── README.md
-└── LICENSE
+└── README.md
 ```
 
 ---
 
 ## 📊 Summary
 
-This AI-powered learning platform represents a paradigm shift in software engineering education by:
+This platform serves two complementary modes on one shared infrastructure stack:
 
-1. **Eliminating the theory-practice gap**: Students contribute to real production code from day one
-2. **Scaling personalized education**: AI generates tasks tailored to each student's level without human bottleneck
-3. **Automating the feedback loop**: CI + AI review provides instant feedback, human review ensures quality
-4. **Building portfolios automatically**: Every merged PR is a visible contribution on GitHub
-5. **Teaching real-world workflows**: Students learn Git, PR reviews, CI/CD, code quality standards
-6. **Enforcing architectural patterns**: SOLID principles, clean architecture, service separation (MCP)
+**Edtech mode** — students learn by building real software. AI generates tasks as GitHub issues, CI validates their work, AI reviews their PRs, and the learning loop continues autonomously.
+
+**Builder mode** — users describe what they want and Deep Agents generates, deploys, and iterates on real apps hosted on Docker Swarm. Sandbox apps are short-lived exercises; project apps persist, scale to zero on idle, and wake on demand.
 
 ### Key Architectural Decisions
 
-- **MCP Server Separation**: GitHub operations isolated in dedicated service for security and scalability
-- **Zero GitHub Secrets in Backend**: Only MCP server has access to GitHub App token
-- **Service-to-Service Auth**: Trusted communication between .NET backend and MCP server
-- **Stateless MCP**: No database, GitHub is source of truth for issue/PR state
-- **Clean Architecture**: Strict layering with dependency inversion (backend never references Octokit)
+| Decision | Rationale |
+|----------|-----------|
+| **`app_type` flag, not separate systems** | One Swarm, one Postgres, one sidecar — ops simplicity with differentiated user experience |
+| **Deep Agents over OpenCode CLI** | In-process tool loop, programmatic control, model-agnostic, no subprocess per request |
+| **Docker Swarm over raw socket mount** | API never holds host-root-equivalent access; scale-out is `docker swarm join` with no code changes |
+| **Single VPS as Swarm of one** | Behaves identically at one node as at ten; no re-architecture when scaling |
+| **Postgres as checkpoint store** | Multiple sidecar instances can resume any in-flight build; no single-process state |
+| **Keycloak over custom auth** | Zero custom auth code — registration, login, JWT issuance, refresh, revocation are all pre-built; reduces attack surface |
+| **Traefik over Nginx** | Auto-discovers Swarm services via labels — no config reload when Deep Agents deploys a new app; built-in Let's Encrypt for wildcard TLS |
+| **MCP Server Separation** | GitHub operations isolated for security; Gemini never holds tokens |
+| **Gemini for task gen, Deep Agents for app gen** | Each AI system used where it fits; swappable model provider in sidecar via env var |
 
-The system is designed to be:
-- **Autonomous**: Task generation and assignment happen without human intervention
-- **Secure**: AI never receives secrets, GitHub ops isolated in MCP, all operations audited
-- **Scalable**: Handles hundreds of students with minimal maintainer overhead
-- **Extensible**: Clean architecture allows adding new modules, languages, AI models
-- **Open-source**: Entire platform is public, students learn by reading production code
+### Open Questions
 
-### Next Steps for Contributors
-
-1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions
-2. Claim an issue labeled `good-first-issue`
-3. Follow the GitHub workflow described above
-4. Join the community chat for questions
-5. Share your learning journey with others
+1. **Base domain** for wildcard subdomain configuration?
+2. **Model provider** for Deep Agents — Anthropic only, or a mix (cheaper model for simple sandbox apps, stronger model for complex project apps)?
+3. **Scale-out trigger** — sustained build queue depth, host CPU/memory thresholds, or a manual call once real usage patterns are visible?
+4. **Postgres hosting** — self-hosted on the traffic node, or a managed instance? Given it now holds Keycloak data and Deep Agents checkpoint state, durability matters more than before.
+5. **Idle thresholds** — is 30 minutes the right scale-to-zero window for project apps? What sandbox TTL makes sense per lesson type?
+6. **Traefik DNS challenge provider** — Cloudflare, Route 53, DigitalOcean, or other? Determines which DNS API credentials to configure for wildcard cert issuance.
 
 ---
 
-**Generated with ❤️ for the open-source education community**
-
-*Last updated: 2026-04-12*
+*Last updated: 2026-07-12*
