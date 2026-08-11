@@ -1,4 +1,4 @@
-# 📚 Technical Documentation - AI App Generation Platform
+﻿# 📚 Technical Documentation - AI App Generation Platform
 
 > **Learn by Building · Build to Ship**
 > A dual-purpose platform that serves learners building sandbox apps as part of guided exercises, and core builders creating real applications they want to ship — both on shared infrastructure, differentiated by an `app_type` flag rather than separate systems.
@@ -73,7 +73,8 @@ Both modes run on the **same shared infrastructure**: same Docker Swarm cluster,
 - **Self-paced**: Students work at their own speed with continuous task generation
 - **App generation for builders**: Describe an app, get a live running deployment in seconds
 - **Persistent projects**: Builder apps scale to zero on idle but wake instantly on demand
-- **Model-agnostic AI**: Deep Agents harness works with any LangChain-compatible model — swap providers via config
+- **Model-agnostic AI**: Both task generation and app generation layers work with any LLM provider — swap via env var, no code changes
+- **Bring Your Own Keys (BYOK)**: Users can supply their own AI provider API keys; platform falls back to shared quota when none is provided
 
 ---
 
@@ -122,7 +123,7 @@ graph TB
     end
 
     subgraph "Core Backend Layer"
-        API[.NET Web API<br/>ASP.NET Core 8]
+        API[.NET Web API<br/>ASP.NET Core 10]
     end
 
     subgraph "MCP Layer"
@@ -346,7 +347,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 ### 2. .NET Web API Backend (Core Service)
 
-**Technology**: ASP.NET Core 8, C# 12, EF Core 8
+**Technology**: ASP.NET Core 10, C# 14, EF Core 10
 
 **Architecture Layers**:
 
@@ -391,7 +392,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 ### 3. MCP Server (GitHub Operations Service)
 
-**Technology**: ASP.NET Core 8, C# 12, Octokit.NET
+**Technology**: ASP.NET Core 10, C# 14, Octokit.NET
 
 **Purpose**: Separate service implementing Model Context Protocol (MCP) for GitHub operations. Used by the edtech flow — Gemini requests tool calls, .NET backend forwards them here.
 
@@ -1127,7 +1128,7 @@ flowchart TD
     DetectChange -->|sidecar/**| SidecarPipeline
 
     subgraph DotNetPipeline [.NET Backend Pipeline]
-        DN1[Setup .NET 8 SDK] --> DN2[Restore NuGet] --> DN3[Build] --> DN4[Unit Tests] --> DN5[Integration Tests] --> DN6{Pass?}
+        DN1[Setup .NET 10 SDK] --> DN2[Restore NuGet] --> DN3[Build] --> DN4[Unit Tests] --> DN5[Integration Tests] --> DN6{Pass?}
         DN6 -->|Yes| DN7[Coverage Report]
         DN6 -->|No| DN8[Fail ❌]
     end
@@ -1139,7 +1140,7 @@ flowchart TD
     end
 
     subgraph MCPPipeline [MCP Server Pipeline]
-        M1[Setup .NET 8] --> M2[Restore] --> M3[Build] --> M4[Unit Tests] --> M5{Pass?}
+        M1[Setup .NET 10] --> M2[Restore] --> M3[Build] --> M4[Unit Tests] --> M5{Pass?}
         M5 -->|Yes| M6[Success ✅]
         M5 -->|No| M7[Fail ❌]
     end
@@ -1397,8 +1398,8 @@ The frontend uses `next-auth` to handle the OIDC flow; students never call these
 | | Monaco Editor | 0.45.x | In-browser code editor |
 | | next-auth | 5.x | Keycloak OIDC integration |
 | **Database** | PostgreSQL | 16 | Relational DB + checkpoint state + Keycloak DB |
-| | EF Core | 8.0 | ORM for .NET |
-| **AI & ML** | Google Gemini | 2.5 Flash | Task generation and code review |
+| | EF Core | 10.0 | ORM for .NET |
+| **AI & ML** | AI Provider (configurable) | — | Task generation and code review (model-agnostic; default: Gemini 2.5 Flash) |
 | | Deep Agents / LangGraph | 0.2.x | App generation tool loop |
 | | text-embedding-004 | - | Embedding model |
 | **Vector Store** | Qdrant | 1.7.x | Vector database for RAG |
@@ -1577,7 +1578,7 @@ public async Task<IActionResult> Generate(GenerateAppRequest request)
 
 ### Code Standards
 
-- **Languages**: C# 12 (backend/MCP), TypeScript (frontend), Python 3.11 (sidecar)
+- **Languages**: C# 14 (backend/MCP), TypeScript (frontend), Python 3.11 (sidecar)
 - **Tests**: Every new feature requires unit tests (minimum 80% coverage)
 - **SOLID**: Strictly enforced
 - **MCP Integration**: Never call GitHub API directly; always use `IMcpClient`
@@ -1596,13 +1597,50 @@ public async Task<IActionResult> Generate(GenerateAppRequest request)
 
 ---
 
+## 🤖 Model-Agnostic AI & Bring Your Own Keys (BYOK)
+
+The platform is designed to work with any LLM provider — you are never locked to a single vendor.
+
+### How it works
+
+| Layer | Default | How to swap |
+|---|---|---|
+| Task generation (backend) | Gemini 2.5 Flash | Set `AI_PROVIDER` + `AI_API_KEY` in backend env |
+| App generation (sidecar) | Anthropic Claude | Set `DEEP_AGENTS_MODEL` in sidecar env |
+| Code review (CI) | Gemini via GitHub Action | Swap the action or provider env var |
+
+The backend uses an `IAiClient` abstraction over the task-generation AI. Concrete implementations for Gemini, OpenAI, Anthropic, and any OpenAI-compatible endpoint ship in `Infrastructure/AI/`. Switching providers requires only an env var change — no code changes.
+
+### BYOK (Bring Your Own Keys)
+
+Users of the platform can optionally supply their own AI provider API keys instead of using the platform's shared quota. This is a hybrid model:
+
+- **Shared mode (default)**: The platform's configured API key is used; usage is metered against the user's quota.
+- **BYOK mode**: The user supplies their own API key via their profile settings. The key is stored encrypted (AES-256) in the database and decrypted only at request time — never logged or exposed.
+
+BYOK is enforced at the application layer: the `IStudentContextService` resolves which key to use before passing it to `IAiClient`. The user's key is never forwarded to the MCP server or GitHub.
+
+```bash
+# User-level BYOK key (stored encrypted in DB, resolved at runtime)
+# Users set this via their profile UI — not in .env
+AI_ENCRYPTION_KEY=base64-encoded-256-bit-key   # Platform-level key used to encrypt user BYOK keys
+```
+
+---
+
 ## 🌍 Environment Variables Reference
 
 ### .NET Backend (`src/backend/Api/.env`)
 
 ```bash
-# Google Gemini AI (task generation)
-GEMINI_API_KEY=AIzaSyXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+# AI Provider for task generation (model-agnostic — swap provider here)
+AI_PROVIDER=gemini                         # gemini | openai | anthropic | openai-compatible
+AI_API_KEY=your-provider-api-key
+AI_MODEL=gemini-2.5-flash                  # model name for the chosen provider
+AI_BASE_URL=                               # required for openai-compatible providers only
+
+# BYOK encryption
+AI_ENCRYPTION_KEY=base64-encoded-256-bit-key
 
 # MCP Server Connection
 MCP_SERVER_URL=http://localhost:5001
@@ -1708,7 +1746,7 @@ LOG_LEVEL=Information
 ```bash
 NEXT_PUBLIC_API_URL=https://yourdomain.com
 NEXT_PUBLIC_APP_BASE_DOMAIN=yourdomain.com
-NEXT_PUBLIC_GITHUB_REPO=https://github.com/your-org/ai-learning-platform
+NEXT_PUBLIC_GITHUB_REPO=https://github.com/Open-IN/OIN
 NEXT_PUBLIC_ENABLE_MONACO_EDITOR=true
 NEXT_PUBLIC_ENABLE_AI_CHAT=true
 NEXT_PUBLIC_ENABLE_APP_GENERATION=true
