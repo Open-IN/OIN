@@ -1,0 +1,51 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.DotSettings.user
+.vs/
+
+# Node / Next.js
+node_modules/
+.next/
+dist/
+out/
+.npm
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# Environment files — never commit secrets
+.env
+.env.local
+.env.*.local
+src/backend/Api/.env
+src/mcp/.env
+sidecar/.env
+keycloak/.env
+
+# Traefik TLS / Let's Encrypt
+traefik/letsencrypt/
+acme.json
+
+# Swarm tokens
+swarm/join-tokens.md
+
+# TLS certs
+*.pem
+*.key
+certs/
+
+# Generated app workspaces
+apps/user-generated/*/
+
+# IDE
+.idea/
+*.swp
+.DS_Store
