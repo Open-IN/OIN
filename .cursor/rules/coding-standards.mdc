@@ -1,0 +1,47 @@
+---
+description: OIN coding standards — SOLID principles, language versions, testing requirements, and what never to do. Apply to all code in this repo.
+alwaysApply: true
+---
+
+# OIN — Coding Standards
+
+## Language versions
+- C# 12 / .NET 10 — backend (`src/backend/`) and MCP server (`src/mcp/`)
+- TypeScript 5 / Next.js 14 — frontend (`src/frontend/`) and web (`src/web/`)
+- Python 3.11 — sidecar (`sidecar/`)
+
+## SOLID — strictly enforced
+| Principle | Rule |
+|---|---|
+| **SRP** | Controllers handle HTTP only. Services handle business logic only. Repositories handle data access only. MCP server handles GitHub ops only. Sidecar handles app generation only. |
+| **OCP** | Add new behaviour via new implementations of existing interfaces. Never modify existing service classes. |
+| **LSP** | All interface implementations honour the full contract. `NotImplementedException` is banned in production code. |
+| **ISP** | No god interfaces. `IDeepAgentsClient`, `IMcpClient`, `IGeminiClient` are separate. Reject interfaces with > 5 methods. |
+| **DIP** | Application layer has zero references to Infrastructure (`Application.csproj` cannot reference `Infrastructure.csproj`). All dependencies injected via constructor. |
+
+## Testing
+- Every new feature requires unit tests — minimum 80% coverage on changed code
+- Integration tests use Testcontainers (real Postgres — no mocked DB)
+- Python tests use pytest with pytest-asyncio
+- Frontend tests use Jest + React Testing Library
+
+## General rules
+- Write no comments unless the WHY is non-obvious (hidden constraint, workaround, subtle invariant)
+- No error handling for scenarios that cannot happen — trust internal guarantees
+- No feature flags, backwards-compat shims, or `_unused` variables for removed code
+- No large PRs (> 400 lines) — split into smaller PRs, one per issue
+- Commit style: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:` + `#issue-number`
+
+## Authentication — never implement custom auth
+- Keycloak 24 handles all auth (login, JWT issuance, refresh, revocation)
+- .NET backend validates JWTs via Keycloak JWKS endpoint — no shared secret needed
+- Never write custom token issuance, parsing, or session management
+- Frontend uses `next-auth` with the Keycloak OIDC provider (Authorization Code + PKCE)
+- Tokens stored server-side in encrypted session cookie — never in `localStorage`
+
+## What never to do
+- Never call GitHub API (Octokit) directly from `src/backend/` — use `IMcpClient`
+- Never call docker-py or Swarm API from .NET — use `IDeepAgentsClient`
+- Never mount `/var/run/docker.sock` on anything except Traefik (read-only on manager node)
+- Never put secrets in code or config files — environment variables only
+- Never use `NotImplementedException` in production service implementations

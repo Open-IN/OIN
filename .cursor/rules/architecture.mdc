@@ -1,0 +1,45 @@
+---
+description: OIN monorepo architecture, service boundaries, and CQRS pattern. Apply whenever working in any part of this repo.
+alwaysApply: true
+---
+
+# OIN — Monorepo Architecture
+
+## Service layout
+```
+src/backend/   .NET 10 Web API — Clean Architecture (Api / Application / Domain / Infrastructure)
+src/mcp/       .NET 10 MCP Server — GitHub operations only (Octokit.NET)
+src/frontend/  Next.js 14 — authenticated edtech app (deployed to app.oin.ng)
+src/web/       Next.js 14 — OIN public marketing site (deployed to oin.ng)
+sidecar/       Python 3.11 FastAPI — Deep Agents app generation (LangGraph)
+```
+
+## Hard service boundaries — never cross these
+- GitHub API calls must go through `IMcpClient` in the Application layer → MCP server handles them. Never call Octokit directly from `src/backend/`.
+- Docker/Swarm operations must go through `IDeepAgentsClient` → sidecar handles them. Never call docker-py from .NET.
+- Gemini and Deep Agents must never receive secrets, API keys, or connection strings.
+- Only Traefik mounts the Docker socket (read-only). The sidecar talks to the Swarm API over TCP/TLS.
+
+## .NET backend — Clean Architecture layers
+```
+Api/           HTTP controllers + middleware only. Zero business logic.
+Application/   Interfaces, CQRS command/query handlers, business orchestration.
+               → Zero references to Infrastructure. Enforced at build time.
+Domain/        Entities, value objects, domain events. Pure C#, no dependencies.
+Infrastructure/ EF Core repositories, HTTP clients (GeminiClient, McpClient, DeepAgentsClient, QdrantVectorStoreService).
+```
+
+## CQRS pattern (Application layer)
+Every domain has `Commands/` and `Queries/` subdirectories:
+- `Commands/` — `*Command.cs` (record) + `*CommandHandler.cs`
+- `Queries/` — `*Query.cs` (record) + optional `*Dto.cs` result type
+- Handlers take a single command/query record and return a result. No `void`.
+
+## app_type flag
+The `app_type` column (`'sandbox'` | `'project'`) on the `apps` table controls lifecycle policy — TTL, quota limits, `interrupt_on` strictness. It does not change infrastructure. One Swarm, one Postgres, one sidecar for both types.
+
+## Domain: oin.ng
+- `oin.ng` — public marketing site (`src/web/`)
+- `app.oin.ng` — authenticated edtech/builder app (`src/frontend/`)
+- `auth.oin.ng` — Keycloak OIDC
+- `*.oin.ng` — generated app subdomains (Deep Agents + Traefik)

@@ -1,0 +1,56 @@
+---
+description: OIN brand and design system. Apply when working on any UI in src/web/ or src/frontend/.
+globs: ["src/web/**", "src/frontend/**"]
+alwaysApply: false
+---
+
+# OIN — Brand & Design System
+
+Full guide: `docs/OIN_Brand_Guide.md`
+
+## Font
+**Plus Jakarta Sans** — weights 400, 500, 700, 800. Load via `next/font/google` with `display: swap`. No other typefaces.
+
+## Colour tokens
+| Token | Hex | Use |
+|---|---|---|
+| `bg-oin-bg` | `#0B1A10` | Page background |
+| `bg-oin-card` | `#1A2E1E` | Card fills |
+| `text-oin-green` | `#22C55E` | CTAs, primary accent |
+| `text-oin-yellow` | `#FACC15` | Hero accent, highlight |
+| `text-oin-teal` | `#2DD4BF` | AI/ML, secondary accent |
+| `text-oin-purple` | `#A78BFA` | Operations track |
+| `text-oin-text` | `#F0FDF4` | Primary text |
+| `text-oin-muted` | `#86EFAC` | Body copy, secondary text |
+| `text-oin-dim` | `#4ADE80` | Tertiary, subtle labels |
+
+Default border: `rgba(34, 197, 94, 0.18)` — **no box shadows, ever.**
+
+## Typography scale
+- Hero `<h1>`: 52–64px, weight 800, `leading-tight` (1.15)
+- Section `<h2>`: 36–42px, weight 800
+- Subheading: 24–28px, weight 700
+- Body: 16–18px, weight 400, `leading-relaxed` (1.7), **max-width 560px**
+- Badge: 10–11px, weight 700, uppercase, `tracking-widest`
+
+## Layout
+- Container: `max-w-container` (1100px), centred with `mx-auto px-6`
+- Section padding: `py-section` (120px desktop), `py-section-m` (64px mobile)
+- Card padding: 32px (`p-8`)
+- Card gap: 24px (`gap-6`)
+- Body copy: always `max-w-prose` (560px)
+
+## Non-negotiable design rules
+1. One strong headline per section — nothing competes with it
+2. Generous whitespace — when in doubt, add more
+3. **No box shadows** — use `rgba(34,197,94,0.18)` borders
+4. Body text `max-w-prose` always
+5. Animations: fade-up only (`translateY(20px)` → `0`, `opacity 0` → `1`)
+6. Decorative circles at `opacity-[0.03]` to `opacity-[0.05]` only
+7. Grid texture (`grid-bg` class) on all dark section backgrounds
+8. Left accent bar (`accent-bar` class) on quotes and callout boxes
+9. **Lucide icons only** — no mixing icon sets
+10. No stock photo energy in imagery
+
+## Career track → colour
+Software Dev → `#FACC15` · PM → `#22C55E` · AI/ML → `#2DD4BF` · UI/UX → `#22C55E` · QA → `#FACC15` · Ops → `#A78BFA` · Other → `#4ADE80`

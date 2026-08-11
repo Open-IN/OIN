@@ -1,0 +1,55 @@
+# Open Intelligence Network — Windsurf Rules
+
+## What this repo is
+OIN monorepo for a dual-purpose edtech + app-generation platform and the OIN public marketing site.
+
+## Service layout
+- `src/backend/` — .NET 10 Web API, Clean Architecture + CQRS
+- `src/mcp/` — .NET 10 MCP Server (GitHub operations, Octokit.NET)
+- `src/frontend/` — Next.js 14, authenticated edtech app (`app.oin.ng`)
+- `src/web/` — Next.js 14, OIN public marketing site (`oin.ng`)
+- `sidecar/` — Python 3.11 FastAPI, Deep Agents app generation (LangGraph)
+
+## Architecture — non-negotiable boundaries
+- GitHub API calls always go through `IMcpClient` → MCP server. Never Octokit directly from `src/backend/`.
+- Docker/Swarm calls always go through `IDeepAgentsClient` → sidecar. Never docker-py from .NET.
+- Gemini and Deep Agents never receive secrets or tokens.
+- Only Traefik mounts the Docker socket (read-only). Sidecar uses Swarm TCP/TLS.
+
+## .NET backend layers
+- `Api/` → HTTP only (controllers + middleware)
+- `Application/` → CQRS handlers + interfaces; zero references to Infrastructure
+- `Domain/` → pure C# entities and domain events
+- `Infrastructure/` → EF Core + HTTP client implementations
+
+### CQRS
+Each domain: `Commands/*Command.cs` + `*CommandHandler.cs` and `Queries/*Query.cs`. Records only. Always return a typed result.
+
+## SOLID enforcement
+- SRP: one responsibility per class
+- DIP: constructor injection everywhere; Application cannot reference Infrastructure
+- LSP: no `NotImplementedException` in production implementations
+- ISP: interfaces never exceed 5 methods
+
+## Language versions
+.NET 10 · C# 12 · TypeScript 5 · Next.js 14 · Python 3.11
+
+## Frontend (src/web/ and src/frontend/)
+- Font: Plus Jakarta Sans 400/500/700/800 only
+- Background: `#0B1A10` · Cards: `#1A2E1E` · Green: `#22C55E` · Yellow: `#FACC15`
+- No box shadows — use `rgba(34,197,94,0.18)` borders
+- Body copy max-width 560px always
+- Lucide icons only
+- `next/image` always — never `<img>`
+- `src/web/` pages must export `metadata` with `canonical` set to `https://oin.ng/...`
+
+## Security
+- Secrets in environment variables only — never committed
+- Parameterised queries via EF Core
+- Auth: Keycloak 24 OIDC — never custom JWT code
+- Tokens in encrypted server-side session cookies — never `localStorage`
+
+## Testing
+- 80% coverage minimum on changed code
+- Integration tests use Testcontainers (real Postgres — no mocked DB)
+- No PRs > 400 lines — split by issue

@@ -1,0 +1,59 @@
+---
+description: OIN SEO rules for the public marketing site. Apply when working in src/web/.
+globs: ["src/web/**"]
+alwaysApply: false
+---
+
+# OIN — SEO Rules
+
+Full guide: `docs/OIN_SEO_Guide.md`
+
+## Domain
+All canonical URLs: **`https://oin.ng`**
+
+## Every page must export
+```tsx
+export const metadata: Metadata = {
+  title: 'Page Title',                  // uses template '%s | Open Intelligence Network'
+  description: '150–160 char description with focus keyword',
+  alternates: { canonical: 'https://oin.ng/page-path' },
+  openGraph: {
+    title: '...',
+    url: 'https://oin.ng/page-path',
+    images: [{ url: '/og-page.png', width: 1200, height: 630 }],
+  },
+}
+```
+
+## Focus keywords per page
+`/` → tech career Africa · `/about` → open source community Nigeria · `/tracks` → learn to code Nigeria · `/platform` → AI learning platform Africa · `/community` → tech mentorship Nigeria · `/events` → free tech webinar Nigeria · `/blog` → tech skills Africa
+
+## Semantic HTML
+- One `<h1>` per page — the page's primary topic
+- `h1` → `h2` → `h3` only — never skip levels
+- Use `<section>`, `<article>`, `<main>`, `<header>`, `<footer>`, `<nav>` — never `<div class="header">`
+- Every `next/image` has a descriptive `alt`
+- Links describe their destination — never "click here"
+
+## Images — always `next/image`
+- Hero: add `priority` prop
+- All images: explicit `width`/`height` or `fill` with a sized container
+
+## Structured data to add per page
+- Root layout: `Organization` schema ✓ (already set)
+- `/`: `FAQPage` schema (4 questions)
+- `/tracks`: `FAQPage` schema
+- `/events`: `Event` schema (webinar 23 May 2026, free, Zoom)
+- `/platform`: `Course` schema
+- `/about`: `Person` schema per co-founder
+
+## Core Web Vitals (check before every PR)
+- [ ] Hero image has `priority` prop
+- [ ] Fonts via `next/font/google` with `display: swap`
+- [ ] Heavy components use `dynamic()` with loading skeleton
+- [ ] All images have explicit dimensions
+
+## Content rules
+- One focus keyword per page — no stuffing
+- No pages under 300 words
+- Blog posts: 800–1500 words, FAQ section at end, 2+ internal links, author byline
