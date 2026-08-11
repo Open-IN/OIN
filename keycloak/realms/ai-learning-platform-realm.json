@@ -1,0 +1,56 @@
+{
+  "realm": "ai-learning-platform",
+  "enabled": true,
+  "displayName": "AI Learning Platform",
+  "registrationAllowed": true,
+  "resetPasswordAllowed": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "clients": [
+    {
+      "clientId": "nextjs-frontend",
+      "name": "Next.js Frontend",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": [
+        "https://app.yourdomain.com/*",
+        "http://localhost:3000/*"
+      ],
+      "webOrigins": [
+        "https://app.yourdomain.com",
+        "http://localhost:3000"
+      ]
+    },
+    {
+      "clientId": "dotnet-backend",
+      "name": ".NET Backend",
+      "bearerOnly": true,
+      "publicClient": false
+    }
+  ],
+  "roles": {
+    "realm": [
+      { "name": "student", "description": "Platform learner" },
+      { "name": "maintainer", "description": "Task creator and reviewer" }
+    ]
+  },
+  "users": [],
+  "protocolMappers": [
+    {
+      "name": "github_username",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-usermodel-attribute-mapper",
+      "config": {
+        "user.attribute": "github_username",
+        "claim.name": "github_username",
+        "jsonType.label": "String",
+        "id.token.claim": "true",
+        "access.token.claim": "true"
+      }
+    }
+  ]
+}

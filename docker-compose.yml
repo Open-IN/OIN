@@ -1,0 +1,151 @@
+version: "3.8"
+
+# Traffic-node services: .NET Web API, Keycloak, Deep Agents Sidecar, Traefik, Qdrant, Postgres
+# Generated app containers are deployed dynamically by the sidecar via the Swarm API — not defined here.
+
+networks:
+  ai_platform_network:
+    driver: overlay
+    attachable: true
+
+volumes:
+  postgres_data:
+  keycloak_postgres_data:
+  qdrant_data:
+  traefik_letsencrypt:
+
+services:
+  traefik:
+    image: traefik:v3.0
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/traefik.yml:/traefik.yml:ro
+      - traefik_letsencrypt:/letsencrypt
+    networks:
+      - ai_platform_network
+    deploy:
+      placement:
+        constraints: [node.role == manager]
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - ai_platform_network
+    deploy:
+      placement:
+        constraints: [node.role == manager]
+
+  keycloak-postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${KEYCLOAK_DB_USER}
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      POSTGRES_DB: keycloak
+    volumes:
+      - keycloak_postgres_data:/var/lib/postgresql/data
+    networks:
+      - ai_platform_network
+    deploy:
+      placement:
+        constraints: [node.role == manager]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24
+    env_file: keycloak/.env
+    volumes:
+      - ./keycloak/realms:/opt/keycloak/data/import:ro
+    command: start --import-realm
+    networks:
+      - ai_platform_network
+    depends_on:
+      - keycloak-postgres
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.keycloak.rule=Host(`auth.${TRAEFIK_DOMAIN}`)"
+        - "traefik.http.routers.keycloak.tls=true"
+        - "traefik.http.routers.keycloak.tls.certresolver=letsencrypt"
+        - "traefik.http.services.keycloak.loadbalancer.server.port=8080"
+
+  qdrant:
+    image: qdrant/qdrant:v1.7.4
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - ai_platform_network
+    deploy:
+      placement:
+        constraints: [node.role == manager]
+
+  webapi:
+    image: ai-platform/webapi:latest
+    build:
+      context: src/backend
+      dockerfile: Api/Dockerfile
+    env_file: src/backend/Api/.env
+    networks:
+      - ai_platform_network
+    depends_on:
+      - postgres
+      - keycloak
+      - qdrant
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.webapi.rule=Host(`${TRAEFIK_DOMAIN}`)"
+        - "traefik.http.routers.webapi.tls=true"
+        - "traefik.http.routers.webapi.tls.certresolver=letsencrypt"
+        - "traefik.http.services.webapi.loadbalancer.server.port=8080"
+
+  mcp:
+    image: ai-platform/mcp:latest
+    build:
+      context: src/mcp
+      dockerfile: Dockerfile
+    env_file: src/mcp/.env
+    networks:
+      - ai_platform_network
+    deploy:
+      # Internal only — no Traefik label
+      placement:
+        constraints: [node.role == manager]
+
+  sidecar:
+    image: ai-platform/sidecar:latest
+    build:
+      context: sidecar
+      dockerfile: Dockerfile
+    env_file: sidecar/.env
+    volumes:
+      - ./apps/user-generated:/app/workspace/user-generated
+    networks:
+      - ai_platform_network
+    deploy:
+      # Internal only — no Traefik label
+      placement:
+        constraints: [node.role == manager]
+
+  frontend:
+    image: ai-platform/frontend:latest
+    build:
+      context: src/frontend
+      dockerfile: Dockerfile
+    env_file: src/frontend/.env.local
+    networks:
+      - ai_platform_network
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.frontend.rule=Host(`app.${TRAEFIK_DOMAIN}`)"
+        - "traefik.http.routers.frontend.tls=true"
+        - "traefik.http.routers.frontend.tls.certresolver=letsencrypt"
+        - "traefik.http.services.frontend.loadbalancer.server.port=3000"
