@@ -1,0 +1,64 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-plus-jakarta: 'Plus Jakarta Sans', sans-serif;
+
+  /* spacing */
+  --space-xs:  8px;
+  --space-sm:  12px;
+  --space-md:  24px;
+  --space-lg:  48px;
+  --space-xl:  80px;
+  --space-2xl: 120px;
+
+  /* line heights */
+  --lh-tight:   1.15;
+  --lh-normal:  1.6;
+  --lh-relaxed: 1.7;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: #0B1A10;
+  color: #F0FDF4;
+  font-family: var(--font-plus-jakarta);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Grid texture applied to sections */
+.grid-bg {
+  background-image:
+    linear-gradient(rgba(34, 197, 94, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 197, 94, 0.025) 1px, transparent 1px);
+  background-size: 38px 38px;
+}
+
+/* Left accent bar */
+.accent-bar {
+  position: relative;
+  padding-left: 20px;
+}
+.accent-bar::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 4px;
+  height: 100%;
+  background: #22C55E;
+  border-radius: 2px;
+}
+
+/* Fade-up animation */
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(20px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.fade-up {
+  animation: fadeUp 0.6s ease forwards;
+}
