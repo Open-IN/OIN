@@ -1,0 +1,33 @@
+name: .NET Backend CI
+
+on:
+  pull_request:
+    paths:
+      - 'src/backend/**'
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore src/backend/AiLearningPlatform.sln
+
+      - name: Build
+        run: dotnet build src/backend/AiLearningPlatform.sln --no-restore --configuration Release
+
+      - name: Unit Tests
+        run: dotnet test src/backend/AiLearningPlatform.sln --no-build --configuration Release --collect:"XPlat Code Coverage" --filter "Category!=Integration"
+
+      - name: Integration Tests
+        run: dotnet test src/backend/AiLearningPlatform.sln --no-build --configuration Release --filter "Category=Integration"
+
+      - name: Upload Coverage
+        uses: codecov/codecov-action@v4
+        with:
+          files: "**/coverage.cobertura.xml"

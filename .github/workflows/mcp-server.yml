@@ -1,0 +1,25 @@
+name: MCP Server CI
+
+on:
+  pull_request:
+    paths:
+      - 'src/mcp/**'
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore src/mcp/McpServer.csproj
+
+      - name: Build
+        run: dotnet build src/mcp/McpServer.csproj --no-restore --configuration Release
+
+      - name: Unit Tests
+        run: dotnet test tests/mcp/McpServer.Tests.csproj --no-build --configuration Release

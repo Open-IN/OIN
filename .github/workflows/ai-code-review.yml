@@ -1,0 +1,16 @@
+name: AI Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger AI review
+        run: |
+          curl -s -X POST "${{ secrets.API_URL }}/api/ai/review-pr" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${{ secrets.SERVICE_AUTH_TOKEN }}" \
+            -d '{"pr_number": ${{ github.event.pull_request.number }}}'
