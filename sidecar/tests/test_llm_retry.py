@@ -114,4 +114,3 @@ def test_is_retryable_by_status(code, expected):
 
 def test_connection_errors_are_retryable():
     assert is_retryable(ConnectionError()) and is_retryable(TimeoutError())
-    
