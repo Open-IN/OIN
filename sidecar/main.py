@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from pydantic import BaseModel
 
 from agent import build_agent
+from llm_retry import LLMRetryExhaustedError
 
 load_dotenv()
 
@@ -48,10 +49,17 @@ class ScaleRequest(BaseModel):
 async def generate(req: GenerateRequest):
     async with _semaphore:
         agent = await build_agent(req.app_type)
-        result = await agent.ainvoke(
-            {"messages": [{"role": "user", "content": req.prompt}]},
-            config={"configurable": {"thread_id": req.app_name, "user_id": req.user_id}},
-        )
+        try:
+            await agent.ainvoke(
+                {"messages": [{"role": "user", "content": req.prompt}]},
+                config={"configurable": {"thread_id": req.app_name, "user_id": req.user_id}},
+            )
+        except LLMRetryExhaustedError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="LLM provider unavailable; try again shortly",
+                headers={"Retry-After": "30"},
+            )
     url = f"https://{req.app_name}.{os.getenv('APP_BASE_DOMAIN')}"
     return GenerateResponse(app_name=req.app_name, url=url, status="running")
 
