@@ -1,8 +1,10 @@
 import os
 
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from deepagents import create_deep_agent
+from langchain.chat_models import init_chat_model
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from llm_retry_middleware import LLMRetryMiddleware
 from tools.docker_tools import docker_build_tool, docker_run_tool, docker_stop_tool
 from tools.quota_tools import check_user_quota, record_build
 
@@ -29,11 +31,18 @@ async def build_agent(app_type: str):
         else {"execute": False, "edit_file": True}
     )
 
+    # max_retries=0: the provider SDK's own retries would multiply with ours
+    model = init_chat_model(
+        os.getenv("DEEP_AGENTS_MODEL", "anthropic:claude-sonnet-4-6"),
+        max_retries=0,
+    )
+
     agent = create_deep_agent(
-        model=os.getenv("DEEP_AGENTS_MODEL", "anthropic:claude-sonnet-4-6"),
+        model=model,
         tools=[docker_build_tool, docker_run_tool, docker_stop_tool, check_user_quota, record_build],
         system_prompt=_SYSTEM_PROMPT,
         interrupt_on=interrupt_on,
+        middleware=[LLMRetryMiddleware()],
     )
 
     return agent.with_config(checkpointer=checkpointer)
