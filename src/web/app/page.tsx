@@ -250,7 +250,7 @@ function Problem() {
       <div className="mx-auto max-w-container px-6">
         <div className="max-w-[560px]">
           <Divider />
-          <Badge color="#FACC15">The Problem We're Solving</Badge>
+          <Badge color="#FACC15">The Problem We&apos;re Solving</Badge>
           <h2 className="mt-4 text-[38px] font-extrabold text-oin-text leading-tight">
             Talent is everywhere.<br />
             <span className="text-oin-yellow">Opportunity is not.</span>
@@ -258,7 +258,7 @@ function Problem() {
           <p className="mt-5 text-[17px] leading-relaxed text-oin-muted">
             Across Nigeria and much of the developing world, there is no shortage of curious,
             motivated, technically capable people. What is scarce is structured mentorship —
-            the kind that bridges the gap between "I know the syntax" and "I can ship production software."
+            the kind that bridges the gap between &quot;I know the syntax&quot; and &quot;I can ship production software.&quot;
           </p>
           <p className="mt-4 text-[17px] leading-relaxed text-oin-muted">
             Traditional education teaches theory. The job market demands practice. OIN closes that
@@ -325,7 +325,7 @@ function CareerTracks() {
             Find your path.<br />Contribute from day one.
           </h2>
           <p className="mt-4 text-[17px] leading-relaxed text-oin-muted max-w-prose">
-            You don't need to code to belong here. Pick the track that matches where you want to go.
+            You don&apos;t need to code to belong here. Pick the track that matches where you want to go.
           </p>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -414,7 +414,7 @@ function Roadmap() {
       <div className="mx-auto max-w-container px-6">
         <div className="mb-12">
           <Divider />
-          <Badge color="#22C55E">Where We're Going</Badge>
+          <Badge color="#22C55E">Where We&apos;re Going</Badge>
           <h2 id="roadmap-heading" className="mt-4 text-[38px] font-extrabold text-oin-text">
             Local roots. Global standards.
           </h2>
