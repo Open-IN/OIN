@@ -11,6 +11,8 @@ from typing import Awaitable, Callable, TypeVar
 T = TypeVar("T")
 log = logging.getLogger(__name__)
 
+# Mirrors the Anthropic SDK's own retry rules (_should_retry): 408 request timeout,
+# 409 lock timeout, 429 rate limit and 5xx. 529 is Anthropic "overloaded" (a 5xx).
 _RETRYABLE_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504, 529})
 
 try:  # anthropic comes in via langchain-anthropic; stay importable without it
@@ -36,16 +38,16 @@ class LLMRetryExhaustedError(Exception):
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    max_attempts: int = 4      # total tries, including the first
+    max_attempts: int = 3      # total tries, including the first
     base_delay: float = 1.0    # seconds
-    max_delay: float = 30.0    # cap on any single wait
+    max_delay: float = 10.0    # cap on any single wait
 
     @classmethod
     def from_env(cls) -> "RetryPolicy":
         return cls(
-            max_attempts=int(os.getenv("LLM_RETRY_MAX_ATTEMPTS", "4")),
+            max_attempts=int(os.getenv("LLM_RETRY_MAX_ATTEMPTS", "3")),
             base_delay=float(os.getenv("LLM_RETRY_BASE_DELAY", "1.0")),
-            max_delay=float(os.getenv("LLM_RETRY_MAX_DELAY", "30.0")),
+            max_delay=float(os.getenv("LLM_RETRY_MAX_DELAY", "10.0")),
         )
 
 
@@ -68,6 +70,8 @@ def _retry_after(exc: BaseException) -> float | None:
     if not headers:
         return None
     try:
+        # httpx.Headers is case-insensitive, so "retry-after" matches any casing.
+        # A plain dict would be case-sensitive; don't "fix" this to another casing.
         return max(0.0, float(headers.get("retry-after")))
     except (TypeError, ValueError):
         return None
